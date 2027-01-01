@@ -25,6 +25,7 @@
 | 15 | `./gradlew` could not start on Linux or macOS. | Fixed, seen. |
 | 16 | Double tap was hard to trigger: the second tap had to come within 300 ms. | Changed to 400 ms, seen. Two single taps that close together now count as a double tap. |
 | 17 | The fix for BLE pedals that do not appear in the scan is not in the repository. It was made by hand in a downloaded copy of JUCE. | **Open.** The documents no longer promise it. See `TechnicalAndroid.md`. |
+| 18 | Linux: closing the window froze the host when the page process was slow to quit. It also blocked a release build on GitHub. | Fixed, seen: 12 of 16 forced cases froze before, none after. Tried on Ubuntu 22.04 only. |
 
 ## The big win
 
@@ -78,6 +79,7 @@ The README says how to run them. The release workflow does not run them yet.
 
 **Open questions for the owner.**
 - Should tempo, beats and bars be saved with the project? They are not today.
-- The program still calls itself 1.0.1 although the last release is v1.0.2. The number is in `CMakeLists.txt`, `android/CMakeLists.txt` and `android/app/build.gradle`.
 
-**Not read or not tried.** macOS, Linux, a real phone, a real pedal, a real DAW and the save dialogs. The count-in is timed by the page, so recording starts a few hundredths of a second after the beat. The Linux web view patch was not reviewed.
+**For each release.** Change the version in `CMakeLists.txt`, `android/CMakeLists.txt`, `android/app/build.gradle` and `android/app/src/main/AndroidManifest.xml`. In the last two, also raise `versionCode` by one.
+
+**Not read or not tried.** macOS, Linux, a real phone, a real pedal, a real DAW and the save dialogs. The count-in is timed by the page, so recording starts a few hundredths of a second after the beat. In the Linux web view patch only the closing part was reviewed. If its page process dies while the window opens, the host can still be ended by a broken pipe (seen once, not fixed).

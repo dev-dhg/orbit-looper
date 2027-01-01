@@ -1533,26 +1533,33 @@ private:
         {
             xembed = nullptr;
 
-            int status = 0, result = 0;
-
-            result = waitpid (childProcess, &status, WNOHANG);
-            for (int i = 0; i < 15 && (! WIFEXITED (status) || result != childProcess); ++i)
-            {
-                Thread::sleep (100);
-                result = waitpid (childProcess, &status, WNOHANG);
-            }
-
-            // clean-up any zombies
-            status = 0;
-            if (! WIFEXITED (status) || result != childProcess)
+            // ORBITLOOPER: upstream only accepts a normal exit here. A child that is
+            // ended by a signal, its own SIGTERM included, made it loop forever and
+            // froze the host when the window closed.
+            const auto endsWithin = [this] (int tenthsOfASecond)
             {
                 for (;;)
                 {
-                    kill (childProcess, SIGTERM);
-                    waitpid (childProcess, &status, 0);
+                    const auto result = waitpid (childProcess, nullptr, WNOHANG);
 
-                    if (WIFEXITED (status))
-                        break;
+                    if (result == childProcess || (result == -1 && errno == ECHILD))
+                        return true;
+
+                    if (--tenthsOfASecond < 0)
+                        return false;
+
+                    Thread::sleep (100);
+                }
+            };
+
+            if (! endsWithin (15))
+            {
+                kill (childProcess, SIGTERM);
+
+                if (! endsWithin (5))
+                {
+                    kill (childProcess, SIGKILL);
+                    endsWithin (20);
                 }
             }
 

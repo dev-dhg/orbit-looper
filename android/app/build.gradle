@@ -47,8 +47,8 @@ android {
         // minSdk 30 (Android 11) — ensures AAudio exclusive-mode low-latency is available
         minSdkVersion    30
         targetSdkVersion 35
-        versionCode 2
-        versionName "1.0.1"
+        versionCode 3
+        versionName "1.0.3"
 
         externalNativeBuild {
             cmake {
