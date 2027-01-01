@@ -114,9 +114,9 @@ android {
             "../../build/_deps/juce-src/modules/juce_core/native/javacore/app",
             "../../build/_deps/juce-src/modules/juce_gui_basics/native/javaopt/app",
             "../../build/_deps/juce-src/modules/juce_audio_devices/native/javaopt/app",
-            // Include juce_audio_devices java/app so our patched JuceMidiSupport.java
-            // (BLE openBluetoothDevice fix) is compiled into the DEX and overrides
-            // the embedded bytecode in juce_Midi_android.cpp at runtime.
+            // Compiled into the DEX, these override the bytecode embedded in
+            // juce_Midi_android.cpp (see "BLE MIDI Devices Missing From the Scan"
+            // in docs/TechnicalAndroid.md).
             "../../build/_deps/juce-src/modules/juce_audio_devices/native/java/app",
             "../../build/_deps/juce-src/modules/juce_gui_extra/native/java/app",
             // Bluetooth Classic MIDI bridge service (SPP/RFCOMM)

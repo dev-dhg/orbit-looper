@@ -187,8 +187,6 @@ juce::WebBrowserComponent::Options OrbitLooperWebBrowser::createOptions(
                              [&p](const juce::var &) { p.triggerClear(); })
           .withEventListener("looperUndo",
                              [&p](const juce::var &) { p.triggerUndo(); })
-          .withEventListener("looperFootswitch",
-                             [&p](const juce::var &) { p.triggerFootswitch(); })
           .withEventListener(
               "looperFootswitchDown",
               [&p](const juce::var &) { p.triggerFootswitchDown(); })
@@ -517,13 +515,26 @@ void OrbitLooperWebBrowser::triggerExportDialog() {
           .getChildFile("loop.wav"),
       "*.wav");
 
-  exportFileChooser->launchAsync(juce::FileBrowserComponent::saveMode |
-                                     juce::FileBrowserComponent::canSelectFiles,
-                                 [this](const juce::FileChooser &fc) {
-                                   auto result = fc.getResult();
-                                   if (result != juce::File())
-                                     audioProcessor.exportLoopToWav(result);
-                                 });
+  exportFileChooser->launchAsync(
+      juce::FileBrowserComponent::saveMode |
+          juce::FileBrowserComponent::canSelectFiles |
+          juce::FileBrowserComponent::warnAboutOverwriting,
+      [this](const juce::FileChooser &fc) {
+        const auto url = fc.getURLResult();
+        if (url.isEmpty())
+          return; // Cancelled
+
+        // Android returns a content:// document, which is not a File
+        const bool saved =
+            url.isLocalFile()
+                ? audioProcessor.exportLoopToWav(url.getLocalFile())
+                : audioProcessor.exportLoopToWav(url.createOutputStream());
+        if (!saved)
+          juce::AlertWindow::showMessageBoxAsync(
+              juce::MessageBoxIconType::WarningIcon, "Export failed",
+              "The loop was not saved. Check that it is playing or stopped "
+              "(not recording) and that you can write to that folder.");
+      });
 }
 
 bool OrbitLooperWebBrowser::pageAboutToLoad(const juce::String &newURL) {

@@ -227,6 +227,9 @@ window.addEventListener('DOMContentLoaded', () => {
     if (midiRowsEl) midiRowsEl.style.display = 'flex';
     if (helpDetailContent) helpDetailContent.style.display = 'block';
     if (settingsContent) settingsContent.style.display = 'block';
+
+    // Every script has run: C++ can now push the stored settings and the state
+    emitEvent('uiReady');
 });
 
 // ========== INIT ==========
@@ -235,15 +238,6 @@ updateBarModeDuration();
 updateGainDisplay('input');
 updateGainDisplay('output');
 setTimeout(initJuceBridge, 50);
-
-// Send initial metronome settings to C++ after bridge is ready
-setTimeout(function () {
-    emitEventWithArgs('metroSetBPM', [bpm]);
-    emitEventWithArgs('metroSetBeatsPerBar', [beatsPerBar]);
-    sendPatternBits();
-}, 200);
-
-
 
 if (inputPeakValue) {
     inputPeakValue.addEventListener('click', function (e) {
@@ -261,14 +255,9 @@ if (outputPeakValue) {
     });
 }
 
-if (typeof window.__JUCE__ !== 'undefined' && window.__JUCE__.backend) {
-    window.__JUCE__.backend.emitEvent('uiReady', {});
-}
-
-// ========== SETTINGS SYNC (called once from C++ after uiReady) ==========
-// Syncs the Settings modal buttons with the actual processor state on startup.
-// Fixes: default showing "5m" active while processor uses 1m (60s).
-window.syncSettings = function (maxLenSeconds, maxLayers, monitorMuted) {
+// ========== SETTINGS SYNC (called from C++ after uiReady) ==========
+// Shows the processor's actual settings in the Settings modal.
+window.syncSettings = function (maxLenSeconds, maxLayers, version) {
     // Sync Global Max Length buttons
     var maxLenOpts = document.getElementById('maxLenOptions');
     if (maxLenOpts) {
@@ -294,6 +283,7 @@ window.syncSettings = function (maxLenSeconds, maxLayers, monitorMuted) {
     // Update the help modal layer count display
     var helpLayers = document.getElementById('helpMaxLayers');
     if (helpLayers) helpLayers.textContent = maxLayers;
+    document.getElementById('helpVersion').textContent = version;
 };
 
 // ========== BLUETOOTH CLASSIC MIDI ==========

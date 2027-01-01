@@ -85,7 +85,7 @@ Orbit Looper features three distinct looping modes that change how loop length a
 - Minimum: Android 11 (API 30)
 - Target: Android 15 (API 35)
 - Portrait-only layout optimized for phone screens
-- BLE MIDI and Bluetooth Classic MIDI (SPP) supported. Includes a patch for BLE MIDI devices that don't appear in standard scans (e.g., Mvave Chocolate Plus).
+- BLE MIDI and Bluetooth Classic MIDI (SPP) supported. Some BLE pedals that connect as a HID device (e.g., Mvave Chocolate Plus) may not appear in the scan.
 - Mute Input on Startup: enabled by default to prevent feedback from internal speakers. Configurable in Settings
 
 ---
@@ -174,6 +174,18 @@ cd android
 # Output: android/app/build/outputs/apk/release_/release/OrbitLooper.apk
 ```
 
+### Tests
+
+```bash
+# Interface (needs only Node.js 22 or newer)
+node --test "tests/ui/*.test.mjs"
+
+# Looper engine
+cmake -S . -B build -DORBITLOOPER_BUILD_TESTS=ON
+cmake --build build --target OrbitLooperTests --config Release
+ctest --test-dir build -C Release
+```
+
 ### Build Output
 
 After building, plugin binaries are located in:
@@ -220,14 +232,13 @@ The standalone application saves your audio device settings, MIDI mappings, and 
 ### Quick Start
 
 1. Load the plugin in your DAW or run the standalone version
-
-For a complete walkthrough, see the [User Guide](docs/UserGuide.md).
-
 2. Connect your instrument (guitar, synth, etc.)
 3. Press **Record** — play your loop
-4. Press **Record** again — loop plays back, overdub starts
-5. Press **Stop** — loop continues playing (press again to resume)
-6. Turn the **Loop Level** knob to control how much previous audio is retained
+4. Press **Record** again — the loop plays back. Press it once more to overdub (with **Arm** on, the overdub starts when the loop comes round)
+5. Press **Stop** — playback stops and the loop is kept (press again to resume)
+6. Use the **Loop Level** slider to set how loud the loop plays
+
+For a complete walkthrough, see the [User Guide](docs/UserGuide.md).
 
 ### Transport Controls
 
@@ -263,23 +274,23 @@ For a complete walkthrough, see the [User Guide](docs/UserGuide.md).
 
 | Parameter | Range | Default | Description |
 |-----------|-------|---------|-------------|
-| Loop Level | 0–100% | 95% | Playback volume / decay per pass |
-| Max Loop Length | 0–1800s | 60s | Maximum recording duration |
+| Loop Level | 0–100% | 95% | Loop playback volume |
 | Input Gain | -60–12 dB | 0 dB | Boost/cut input signal |
 | Output Gain | -60–12 dB | 0 dB | Boost/cut output signal |
 | Input Pan | L100–R100 | Center | Panning for input signal |
 | Output Pan | L100–R100 | Center | Panning for output signal |
+
+The maximum loop length is not a host parameter: set **Global Max Length** in Orbit Settings (1–20 minutes, default 5).
 
 ### Advanced Parameter Controls
 - **Double-Click** any parameter value (Gain, Loop Level) to instantly reset it to its default setting.
 - **Shift+Click** or **Alt+Click** any parameter value to open a manual text entry box for precise numerical input.
 
 > **⚠️ Memory Footprint Warning**
-> Orbit Looper stores all 8 audio layers directly in active RAM for zero-latency overdubbing. Longer **Max Loop Length** settings require substantial system memory footprint. A custom warning modal will prompt you before allocating durations over 5 minutes to avoid crashing your host:
+> Orbit Looper keeps every audio layer in RAM for zero-latency overdubbing. Memory is reserved as you record; the figures below are the worst case, with 8 full-length layers. A custom warning modal will prompt you before allocating durations over 5 minutes to avoid crashing your host:
 > - **5 Minutes**: ~0.9 GB RAM
 > - **10 Minutes**: ~1.8 GB RAM
 > - **20 Minutes**: ~3.7 GB RAM
-> - **30 Minutes**: ~5.5 GB RAM
 
 ---
 

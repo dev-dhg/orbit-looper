@@ -91,38 +91,38 @@ window.updateMetroBeat = function (beatInBar, newTotalBeats) {
         highlightBeat(beatInBar);
     }
 
-    // Pre-count beat tracking
     if (isPreCounting) {
-        if (lastTotalBeats < 0) {
-            lastTotalBeats = newTotalBeats;
-        } else if (newTotalBeats > lastTotalBeats) {
-            preCountBeatsElapsed += (newTotalBeats - lastTotalBeats);
-        }
-        preCountBeatsRemaining = preCountTotalBeats - preCountBeatsElapsed;
-        if (preCountBeatsRemaining > 0) {
-            var barsLeft = Math.ceil(preCountBeatsRemaining / beatsPerBar);
-            stateText.textContent = 'COUNT IN ' + barsLeft;
-        } else if (preCountBeatsElapsed > 0) {
-            isPreCounting = false;
-            preCountJustCompleted = true;
-
-            emitEventWithArgs('metroSetAudible', [metronomeEnabled ? 1 : 0]);
-
-            if (!metronomeEnabled && !isBarMode) {
-                emitEvent('metroStop');
-                jsMetroEngineActive = false;
-                clearBeatHighlights();
-            } else {
-                skipNextMetroAutoStart = true;
-                jsMetroEngineActive = true;
-            }
-            stateText.textContent = 'RECORDING';
-            stateText.className = 'state-text recording';
-            emitEvent('looperRecord');
+        // C++ restarts its count for the count-in, but the first pushes can
+        // still carry the count of the previous run.
+        if (newTotalBeats <= 1 || newTotalBeats < lastTotalBeats) preCountRunning = true;
+        if (preCountRunning) {
+            // Beat 1 opens the count-in, so N beats have passed at beat N + 1
+            var beatsLeft = preCountTotalBeats - Math.max(0, newTotalBeats - 1);
+            if (beatsLeft > 0) stateText.textContent = 'COUNT IN ' + Math.ceil(beatsLeft / beatsPerBar);
+            else finishPreCount();
         }
     }
     lastTotalBeats = newTotalBeats;
 };
+
+function finishPreCount() {
+    isPreCounting = false;
+    preCountJustCompleted = true;
+
+    emitEventWithArgs('metroSetAudible', [metronomeEnabled ? 1 : 0]);
+
+    if (!metronomeEnabled && !isBarMode) {
+        emitEvent('metroStop');
+        jsMetroEngineActive = false;
+        clearBeatHighlights();
+    } else {
+        skipNextMetroAutoStart = true;
+        jsMetroEngineActive = true;
+    }
+    stateText.textContent = 'RECORDING';
+    stateText.className = 'state-text recording';
+    emitEvent('looperRecord');
+}
 
 // ========== BEAT HIGHLIGHTS ==========
 function highlightBeat(beatIdx) {
@@ -156,6 +156,7 @@ function buildRhythmMatrix() {
                 accentPattern[idx] = !accentPattern[idx];
                 if (accentPattern[idx]) regularPattern[idx] = false;
                 buildRhythmMatrix();
+                sendPatternBits();
             });
             accentRow.appendChild(aCell);
 
@@ -166,12 +167,30 @@ function buildRhythmMatrix() {
                 regularPattern[idx] = !regularPattern[idx];
                 if (regularPattern[idx]) accentPattern[idx] = false;
                 buildRhythmMatrix();
+                sendPatternBits();
             });
             regularRow.appendChild(rCell);
         })(i);
     }
-    sendPatternBits();
 }
+
+// Called from C++ when the page has loaded: show what the engine is using.
+window.syncRhythm = function (engineBpm, beats, bars, accentBits, regularBits, clickOn, clickFollowsLoop) {
+    bpm = engineBpm;
+    beatsPerBar = beats;
+    numBars = bars;
+    bpmInput.value = bpm;
+    beatsInput.value = beatsPerBar;
+    barsInput.value = numBars;
+    for (var i = 0; i < beatsPerBar; i++) {
+        accentPattern[i] = !!(accentBits & (1 << i));
+        regularPattern[i] = !!(regularBits & (1 << i));
+    }
+    buildRhythmMatrix();
+    updateBarModeDuration();
+    showClickEnabled(clickOn);
+    skipNextMetroAutoStart = clickFollowsLoop;
+};
 
 // ========== BAR MODE DURATION ==========
 function updateBarModeDuration() {
@@ -180,6 +199,7 @@ function updateBarModeDuration() {
         numBars = Math.floor(MAX_LENGTH_MAX * bpm / (beatsPerBar * 60));
         if (numBars < 1) numBars = 1;
         barsInput.value = numBars;
+        emitEventWithArgs('metroSetNumBars', [numBars]);
         duration = numBars * beatsPerBar * 60 / bpm;
     }
     if (duration >= 60) {
@@ -189,25 +209,22 @@ function updateBarModeDuration() {
     } else {
         metroDuration.textContent = 'Duration: ' + duration.toFixed(1) + 's';
     }
-    // Note: the bar duration is enforced by the C++ processor (Bars-mode
-    // length lock) — no slider parameter to sync anymore.
 }
 
 // ========== TOGGLE FUNCTIONS (called from C++ via MIDI) ==========
-window.toggleBarMode = function () {
-    var nextMode = (currentLoopMode + 1) % 3;
-    setLoopMode(nextMode);
-};
-
 window.toggleClick = function () { clickToggle.click(); };
 window.togglePreCount = function () { preCountToggle.click(); };
 window.togglePlayClick = function () { playClickBtn.click(); };
 
 // ========== METRONOME UI EVENT LISTENERS ==========
+function showClickEnabled(enabled) {
+    metronomeEnabled = enabled;
+    clickToggle.classList.toggle('active', enabled);
+    clickToggle.setAttribute('aria-pressed', String(enabled));
+}
+
 clickToggle.addEventListener('click', function () {
-    metronomeEnabled = !metronomeEnabled;
-    clickToggle.classList.toggle('active', metronomeEnabled);
-    clickToggle.setAttribute('aria-pressed', String(metronomeEnabled));
+    showClickEnabled(!metronomeEnabled);
     updateMetronomeEngine(false);
 });
 
@@ -239,6 +256,7 @@ beatsInput.addEventListener('input', function () {
     beatsPerBar = newBeats;
     emitEventWithArgs('metroSetBeatsPerBar', [beatsPerBar]);
     buildRhythmMatrix();
+    sendPatternBits();
     updateBarModeDuration();
 });
 

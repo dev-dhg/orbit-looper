@@ -20,8 +20,6 @@ namespace
     jmethodID gGetPairedSppDevicesMethod = nullptr;
     jmethodID gConnectMethod             = nullptr;
     jmethodID gDisconnectMethod          = nullptr;
-    jmethodID gGetConnectionStatusMethod = nullptr;
-    jmethodID gGetConnectedDeviceAddressMethod = nullptr;
 
     // Thread-safe status written by nativeOnBtClassicStatusChanged,
     // read by the 30 Hz editor timer.
@@ -96,14 +94,6 @@ void BluetoothClassicMidi::initialize()
     gDisconnectMethod = env->GetMethodID (localClass, "disconnect", "()V");
     if (env->ExceptionCheck()) { env->ExceptionClear(); return; }
 
-    gGetConnectionStatusMethod = env->GetMethodID (localClass, "getConnectionStatus",
-                                                    "()Ljava/lang/String;");
-    if (env->ExceptionCheck()) { env->ExceptionClear(); return; }
-
-    gGetConnectedDeviceAddressMethod = env->GetMethodID (localClass, "getConnectedDeviceAddress",
-                                                          "()Ljava/lang/String;");
-    if (env->ExceptionCheck()) { env->ExceptionClear(); return; }
-
     // Create the Java service instance and hold a global ref.
     juce::LocalRef<jobject> localObj (env->NewObject (localClass, ctor));
     if (env->ExceptionCheck()) { env->ExceptionClear(); return; }
@@ -167,44 +157,6 @@ void BluetoothClassicMidi::disconnectDevice()
 
     if (env->ExceptionCheck())
         env->ExceptionClear();
-}
-
-//==============================================================================
-juce::String BluetoothClassicMidi::getConnectionStatus()
-{
-    if (! gInitialised)
-        return "disconnected";
-
-    auto* env = juce::getEnv();
-    juce::LocalRef<jstring> result (
-        (jstring) env->CallObjectMethod (gServiceObject.get(), gGetConnectionStatusMethod));
-
-    if (env->ExceptionCheck())
-    {
-        env->ExceptionClear();
-        return "disconnected";
-    }
-
-    return jstringToJuceString (env, result.get());
-}
-
-//==============================================================================
-juce::String BluetoothClassicMidi::getConnectedDeviceAddress()
-{
-    if (! gInitialised)
-        return {};
-
-    auto* env = juce::getEnv();
-    juce::LocalRef<jstring> result (
-        (jstring) env->CallObjectMethod (gServiceObject.get(), gGetConnectedDeviceAddressMethod));
-
-    if (env->ExceptionCheck())
-    {
-        env->ExceptionClear();
-        return {};
-    }
-
-    return jstringToJuceString (env, result.get());
 }
 
 //==============================================================================

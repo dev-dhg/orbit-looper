@@ -306,7 +306,8 @@
                 <!-- Column Headers -->
                 <div class="mapping-header">
                     <div class="mapping-col-title"></div>
-                    <div class="mapping-col-title">MIDI</div>
+                    <div class="mapping-col-title">MIDI <span class="midi-activity-dot midi-inactive" id="midiActivityDot"
+                            title="Lights up while MIDI messages arrive"></span></div>
                     <div class="mapping-col-title">Key</div>
                 </div>
                 <div class="midi-row" data-action="11">
@@ -870,9 +871,9 @@
 
             <div
                 style="font-size: 10px; color: var(--text-dim); text-align: center; border-top: 1px solid var(--border); padding-top: 10px;">
-                <div style="margin-bottom: 5px;">Orbit Looper v1.0.0</div>
+                <div style="margin-bottom: 5px;">Orbit Looper v<span id="helpVersion"></span></div>
                 <div style="margin-bottom: 5px;">Debug Console: <span
-                        style="color: var(--text-secondary);">Ctrl+Shift+D</span></div>
+                        style="color: var(--text-secondary);">Ctrl+Alt+D</span></div>
                 <a href="https://github.com/dev-dhg/orbit-looper" target="_blank"
                     style="color: var(--color-playing); text-decoration: none;">github.com/dev-dhg/orbit-looper</a>
             </div>

@@ -85,20 +85,20 @@ public:
     Undo,
     Footswitch,     // Ditto-style single footswitch (single/double/long press)
     Overdub,        // Dedicated overdub trigger (only from PLAYING/STOPPED)
-    BarMode,        // Toggle Bar Mode (UI-only)
+    BarMode,        // Cycle Loop Mode (same as LoopModeCycle)
     Click,          // Toggle Click/Metronome (UI-only)
     PreCount,       // Toggle Pre-count (UI-only)
-    ArmOverdub,     // Toggle Overdub Arm (UI-only)
+    ArmOverdub,     // Toggle Overdub Arm
     PlayClick,      // Play/Stop Click — manual metronome audition (UI-only)
     Play,           // Dedicated Play action (starts playback if stopped)
-    Monitor,        // Toggle Input Monitoring (UI-only)
-    LoopModeCycle,  // Cycle Loop Mode: Dynamic -> Classic -> Bars (UI-only)
-    ClassicMode,    // Set Loop Mode to Classic (UI-only)
-    BeatsMode,      // Set Loop Mode to Beats/Bars (UI-only)
-    DynamicMode,    // Set Loop Mode to Dynamic (UI-only)
-    PanInputLeft,   // Set Input Pan to full Left (UI-only)
-    PanInputCenter, // Set Input Pan to Center (UI-only)
-    PanInputRight,  // Set Input Pan to full Right (UI-only)
+    Monitor,        // Toggle Input Monitoring
+    LoopModeCycle,  // Cycle Loop Mode: Classic -> Bars -> Dynamic
+    ClassicMode,    // Set Loop Mode to Classic
+    BeatsMode,      // Set Loop Mode to Beats/Bars
+    DynamicMode,    // Set Loop Mode to Dynamic
+    PanInputLeft,   // Set Input Pan to full Left
+    PanInputCenter, // Set Input Pan to Center
+    PanInputRight,  // Set Input Pan to full Right
     NUM_ACTIONS
   };
 
@@ -152,8 +152,6 @@ public:
   void triggerStop();       // Stop playback (keep loop) / Play if stopped
   void triggerClear();      // Clear the loop buffer
   void triggerUndo();       // Undo last overdub layer
-  void triggerFootswitch(); // Ditto-style single footswitch (immediate record,
-                            // no gesture)
   void triggerFootswitchDown(); // Footswitch pressed (for gesture detection
                                 // from keyboard/UI)
   void triggerFootswitchUp(); // Footswitch released (for gesture detection from
@@ -165,8 +163,10 @@ public:
                                         // single loop-length authority;
                                         // storage resized on message thread
   float getMaxLoopLength() const; // Get Global Max Length in seconds
-  void
-  exportLoopToWav(const juce::File &file); // Export loop buffer to WAV file
+  // Write the loop to a WAV file. False when there is no finished loop or the
+  // file could not be written; an existing file is then left as it was.
+  bool exportLoopToWav(const juce::File &file);
+  bool exportLoopToWav(std::unique_ptr<juce::OutputStream> stream);
 
   //==============================================================================
   // Thread-safe state for UI
@@ -238,19 +238,17 @@ public:
   void setMetronomeAudible(bool audible);
 
   // Audio thread → UI thread feedback
-  std::atomic<bool> metroAudible{true};
+  std::atomic<bool> metroAudible{false};
 
   //==============================================================================
   juce::AudioProcessorValueTreeState apvts;
 
   // UI toggle flags (set by MIDI CC on audio thread, consumed by editor timer
   // on message thread) Declared public so editor can access them
-  std::atomic<bool> pendingBarModeToggle{false};
   std::atomic<bool> pendingClickToggle{false};
   std::atomic<bool> pendingPreCountToggle{false};
-  std::atomic<bool> pendingOverdubArmToggle{false};
   std::atomic<bool> pendingPlayClickToggle{false};
-  std::atomic<bool> pendingMonitorToggle{false};
+  // Set by MIDI CC, consumed by processStateChanges on the audio thread
   std::atomic<bool> pendingLoopModeCycle{false};
   std::atomic<bool> pendingSetClassicMode{false};
   std::atomic<bool> pendingSetBeatsMode{false};
@@ -303,9 +301,8 @@ private:
   int numLayers = 0;        // Number of active layers (base + overdubs)
   int masterLoopLength = 0; // Max of all layer lengths (in samples)
   int activeLayerIdx = -1;  // Layer currently being written to (-1 = none)
-  bool footswitchAutoOverdub =
-      false; // Footswitch single-press auto-started this overdub
 
+  int recordCapacity = 0; // Tape length claimed by the recording in progress
   int writePosition = 0; // Current write position in the active layer
   int readPosition = 0;  // Current read/playback position
 
@@ -334,7 +331,7 @@ private:
   // 2nd press, long press detected WHILE held (triggers action + visual
   // feedback before release)
   static constexpr int LONG_PRESS_MS = 500;
-  static constexpr int DOUBLE_PRESS_MS = 300;
+  static constexpr int DOUBLE_PRESS_MS = 400;
   bool footswitchHeld = false;      // CC footswitch is currently held
   bool uiFootswitchHeld = false;    // Keyboard/UI footswitch currently held
   int64_t footswitchPressStart = 0; // Sample count when press started
@@ -380,8 +377,12 @@ private:
   // logic that used to be duplicated across every trigger path.
   void finishBaseLayer(int lengthSamples);
   void finalizeOverdubLayer();
-  bool startOverdubLayer(int fromPosition, bool viaFootswitch = false);
-  void toggleArmOrStartOverdub(bool viaFootswitch);
+  void undoLayers(int count);
+  void disarmOverdub();
+  bool hasFinishedLoop() const;
+  void keepLoopWithoutOverdubbing(); // Audio is stopping mid-overdub
+  bool startOverdubLayer(int fromPosition);
+  void toggleArmOrStartOverdub();
   void renderPlaybackTail(const float *inL, const float *inR, float *outL,
                           float *outR, int fromSample, int numSamples,
                           bool isInputMuted, float inPanL, float inPanR,
@@ -401,6 +402,7 @@ private:
   int requiredLayerCapacitySamples() const; // Mode-dependent target size
   int globalMaxSamples() const;             // Safety ceiling in samples
   void ensureLayerStorage(int layerIdx, int targetSamples);
+  void handleFootswitchPress();
   void handleFootswitchSinglePress();
   void handleFootswitchDoublePress();
   void handleFootswitchLongPress();

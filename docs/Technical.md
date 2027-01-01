@@ -76,13 +76,14 @@ Detailed architecture and implementation reference for contributors and develope
 ```
 OrbitLooper/
 ├── CMakeLists.txt                 # Desktop build (FetchContent for JUCE, patches)
-├── HANDOVER.md                    # Session handover / working notes
 ├── docs/
 │   ├── Technical.md               # This file
 │   ├── TechnicalAndroid.md        # Android specifics (build, audio, BT MIDI)
+│   ├── code-health.md             # What was checked, fixed and left open
 │   └── UserGuide.md               # End-user guide
 ├── android/                       # Gradle wrapper project (wraps CMake)
 ├── .github/workflows/build.yml    # CI/CD pipeline
+├── tests/                         # LooperTests.cpp (engine), ui/ (both pages)
 └── Source/
     ├── PluginProcessor.h/.cpp     # DSP, state machine, MIDI, lazy layer storage
     ├── PluginEditor.h/.cpp        # WebView setup, 30Hz timer, Android housekeeping
@@ -170,6 +171,7 @@ struct LoopLayer {
     std::vector<float> bufferL;
     std::vector<float> bufferR;
     int length = 0;  // 0 = unused
+    std::atomic<int> capacity;  // samples the audio thread may claim
 };
 
 std::array<LoopLayer, MAX_LAYERS> layers;
@@ -198,7 +200,7 @@ When stopping an overdub:
 
 ### Undo
 
-Undo removes the top layer: `numLayers--`, recalculate `masterLoopLength = max(all layer lengths)`. No separate undo buffer — layers are independent. The retired slot is zeroed by the message-thread allocator before it can be reused (its published capacity is set to 0 so the audio thread cannot claim it early).
+Undo removes the top layer (`undoLayers`): `numLayers--`, recalculate `masterLoopLength = max(all layer lengths)`. No separate undo buffer — layers are independent. The retired slot is zeroed by the message-thread allocator before it can be reused (its published capacity is set to 0 so the audio thread cannot claim it early).
 
 ### Memory (lazy layer storage)
 
@@ -215,6 +217,16 @@ Layers are NOT pre-allocated. Storage rules:
   the overdub trigger is dropped and can simply be pressed again.
 - Undo/clear retire slots (capacity → 0, `needsCleanup`) instead of
   memsetting on the audio thread; the allocator zeroes/frees them async.
+
+---
+
+### Loop lifetime
+
+A finished loop survives `releaseResources` / `prepareToPlay` as long as the
+sample rate stays the same, because hosts call them on every stop and the
+standalone app on every audio device change. An overdub in progress is
+finalized; a first recording in progress is discarded. A changed Global Max is
+applied once the looper is empty again.
 
 ---
 
@@ -404,10 +416,20 @@ The editor timer pushes state via `evaluateJavascript()`, split into named
 sub-tasks (`pushLooperState`, `pushMidiState`, `pushKeyBindings`,
 `pushMetronomeBeat`, `pushMidiActivity`, `androidTimerTasks`):
 
-- `updateLooperState(state, position, inPeak, outPeak, loopLen, canUndo, recordBasisSec, flashType, isArmed, isMuted, loopMode)` — every tick; the JS side render-caches and skips unchanged DOM writes
+- `updateLooperState(state, position, inPeak, outPeak, loopLen, canUndo, recordBasisSec, flashType, isArmed, isMuted, loopMode, armEnabled)`
 - `updateMidiState(cc0..cc19, learning, learnTarget)` — only when the `midiStateChanged` dirty flag is set
 - `updateKeyBindings(k0..k19)` — only when `keyBindingsChanged` is set
-- `updateMetroBeat(beatInBar, totalBeats)` / `updateMidiActivity(active)` — every tick
+- `updateMetroBeat(beatInBar, totalBeats)` / `updateMidiActivity(active)`
+
+State that could change on any tick goes through `pushIfChanged`: an unchanged
+message is not sent again, except for a full refresh once a second. Each message
+makes the page redraw, so sending them all kept an idle window busy. Page code
+must therefore not count on being called on every tick.
+
+When the page reports `uiReady`, `pushStoredSettings` sends `syncSettings`
+(length, layers, version) and `syncRhythm` (tempo, pattern, click). The
+processor is the authority: a freshly loaded page shows its values and sends
+nothing back.
 
 ### JS → C++ (Events)
 
@@ -427,7 +449,7 @@ window.__JUCE__.backend.emitEvent("metroSetBPM", { value: 120.0 });
 | Overdub Arm (1) | `setOverdubArm` |
 | Loop Mode (1) | `setLoopMode` |
 | Monitor (1) | `looperMonitor` |
-| Footswitch (3) | `looperFootswitch`, `looperFootswitchDown`, `looperFootswitchUp` |
+| Footswitch (2) | `looperFootswitchDown`, `looperFootswitchUp` |
 | MIDI Learn/Clear (40) | `midiLearn<Action>` / `midiClear<Action>` — registered in a loop over `getMidiActionNames()` (one pair per action) |
 | MIDI Cancel (1) | `midiLearnCancel` |
 | Key Bindings (2) | `keyBindSet`, `keyBindClear` |
@@ -452,20 +474,20 @@ enum class MidiAction {
     Undo,
     Footswitch,     // Ditto-style (single/double/long press)
     Overdub,        // Dedicated overdub trigger
-    BarMode,        // UI toggle
+    BarMode,        // Cycle Loop Mode (same as LoopModeCycle)
     Click,          // UI toggle
     PreCount,       // UI toggle
-    ArmOverdub,     // UI toggle (default: ON)
+    ArmOverdub,     // Toggle Overdub Arm (default: ON)
     PlayClick,      // Play/Stop Click — manual metronome audition (UI-only)
     Play,           // Dedicated Play action (starts playback if stopped)
-    Monitor,        // Toggle Input Monitoring (UI-only)
-    LoopModeCycle,  // Cycle Loop Mode: Classic → Bars → Dynamic (UI-only)
-    ClassicMode,    // Set Loop Mode to Classic (UI-only)
-    BeatsMode,      // Set Loop Mode to Beats/Bars (UI-only)
-    DynamicMode,    // Set Loop Mode to Dynamic (UI-only)
-    PanInputLeft,   // Set Input Pan to full Left (UI-only)
-    PanInputCenter, // Set Input Pan to Center (UI-only)
-    PanInputRight,  // Set Input Pan to full Right (UI-only)
+    Monitor,        // Toggle Input Monitoring
+    LoopModeCycle,  // Cycle Loop Mode: Classic → Bars → Dynamic
+    ClassicMode,    // Set Loop Mode to Classic
+    BeatsMode,      // Set Loop Mode to Beats/Bars
+    DynamicMode,    // Set Loop Mode to Dynamic
+    PanInputLeft,   // Set Input Pan to full Left
+    PanInputCenter, // Set Input Pan to Center
+    PanInputRight,  // Set Input Pan to full Right
     NUM_ACTIONS     // = 20
 };
 ```
@@ -488,10 +510,13 @@ CC values are edge-triggered to work with momentary footswitches:
 
 ### UI Toggle Actions
 
-BarMode, Click, PreCount, ArmOverdub, PlayClick, Monitor, LoopModeCycle, ClassicMode, BeatsMode, DynamicMode, and PanInput (Left/Center/Right) are UI-only toggles. When triggered via MIDI CC:
-1. Audio thread sets `pendingBarModeToggle` (etc.) atomic to `true`
+Click, PreCount and PlayClick live in the page, so they need an open window. When triggered via MIDI CC:
+1. Audio thread sets `pendingClickToggle` (etc.) atomic to `true`
 2. Editor timer (30Hz) reads and consumes the flag
-3. Calls `evaluateJavascript("window.toggleBarMode()")` to toggle the UI element
+3. Calls `evaluateJavascript("window.toggleClick()")` to toggle the UI element
+
+All other actions are handled by the processor and also work with the window
+closed.
 
 ---
 
@@ -508,16 +533,15 @@ Key codes are JavaScript `KeyboardEvent.code` strings: `"Space"`, `"KeyR"`, `"Di
 ### Dispatch (JS)
 
 `keymapping.js` dispatches keydown through a table: `KEY_ACTION_HANDLERS`
-maps action indices with dedicated behavior (record w/ pre-count, stop w/
-pre-count cancel, UI toggles, loop-mode sets, pan shortcuts); anything not
-in the table falls back to `emitEvent(ACTION_EVENTS[i])`. Index 4
-(footswitch) is gesture-based and handled separately (below).
+holds one entry per action. Index 4 (footswitch) is gesture-based and handled
+separately (below). While a number field has the focus, digits and editing keys
+type into it; letters and Space still trigger their actions.
 
 ### Footswitch Special Handling
 
 Action 4 (Footswitch) uses separate down/up events for gesture detection:
 - `keydown` (no repeat) → `looperFootswitchDown`
-- `keyup` → `looperFootswitchUp`
+- `keyup`, or the window losing focus → `looperFootswitchUp`
 
 ---
 
@@ -527,7 +551,7 @@ Action 4 (Footswitch) uses separate down/up events for gesture detection:
 
 ```cpp
 static constexpr int LONG_PRESS_MS = 500;
-static constexpr int DOUBLE_PRESS_MS = 300;
+static constexpr int DOUBLE_PRESS_MS = 400;
 ```
 
 ### Detection Flow (Audio Thread)
@@ -542,15 +566,18 @@ CC/Key rising edge
      ├── While held: check if (now - pressStart) > 500ms
      │   └── Long press: Undo (playing/overdubbing)
      │
-     └── On 2nd rising edge within 300ms of 1st:
-         ├── Double press: Stop (with layer finalization if overdubbing)
+     └── On 2nd rising edge within 400ms of 1st:
+         ├── Double press: Stop. An overdub that the 1st press started
+         │   is discarded
          └── While 2nd press held: check if (now - 2ndPressStart) > 500ms
              └── 2x Tap and Hold: Stop & Clear (from any active state)
 ```
 
-### Footswitch Auto-Overdub Tracking
+### Undo by Holding
 
-When footswitch single-press starts an overdub from PLAYING, `footswitchAutoOverdub` is set. If long-press undo follows, it removes **two layers** (the incidental + the one the user wanted to undo).
+A press acts immediately, so holding the footswitch to undo may first start or
+arm an overdub. The long press drops that overdub together with the layer the
+user wants to undo, and disarms. The Undo button always removes one layer.
 
 ---
 
@@ -563,21 +590,21 @@ Pre-count is implemented entirely in JavaScript, using the C++ metronome for aud
 ```
 Record trigger (any source)
      │
-     ├── Is EMPTY + preCountEnabled?
+     ├── Is EMPTY or STOPPED + preCountEnabled?
      │   ├── YES: Start pre-count
      │   │   ├── Start metronome DSP (metroStart event)
      │   │   ├── Show "COUNT IN X" text (amber pulsing)
      │   │   ├── Track beats via updateMetroBeat()
-     │   │   ├── After N bars: emit looperRecord, stop metronome (if click OFF)
+     │   │   ├── On the downbeat after N bars: emit looperRecord, stop metronome (if click OFF)
      │   │   └── preCountJustCompleted flag allows next EMPTY→RECORDING
      │   │
      │   └── NO: Record immediately
      │
      └── MIDI/External bypass handling:
          If C++ starts recording before JS can intercept:
-         1. JS detects EMPTY→RECORDING + loopLength=0 + no justCompleted flag
-         2. Sends looperClear to abort recording
-         3. Starts pre-count sequence
+         1. JS detects →RECORDING while a count-in is due or running
+         2. Sends looperClear once to abort that recording
+         3. Starts the count-in, or carries on with the running one
 ```
 
 ---
@@ -652,15 +679,16 @@ FetchContent_Declare(JUCE
 
 ### CI/CD Pipeline
 
-GitHub Actions workflow (`.github/workflows/build.yml`) triggers on `v*` tags or manual dispatch. **5 parallel jobs**:
+GitHub Actions workflow (`.github/workflows/build.yml`) triggers on `v*` tags or manual dispatch. **6 parallel jobs**:
 
 | Job | Runner | Architecture | Formats |
 |-----|--------|--------------|---------|
-| `build-windows-x64` | `windows-latest` | x64 | VST3, Standalone |
-| `build-windows-arm64` | `windows-latest` | ARM64 (cross-compile) | VST3, Standalone |
+| `build-windows-x64` | `windows-2022` | x64 | VST3, Standalone |
+| `build-windows-arm64` | `windows-2022` | ARM64 (cross-compile) | VST3, Standalone |
 | `build-macos` | `macos-latest` | Universal (x64 + ARM64) | VST3, AU, Standalone |
 | `build-linux-x64` | `ubuntu-latest` | x64 | VST3, LV2, Standalone |
 | `build-linux-arm64` | `ubuntu-24.04-arm` | ARM64 (native) | VST3, LV2, Standalone |
+| `build-android` | `ubuntu-latest` | arm64-v8a | APK |
 
 **Windows CI note**: The `Microsoft.Web.WebView2` NuGet package (v1.0.3485.44) must be installed before CMake configure — GitHub Actions runners don't have it pre-installed.
 

@@ -13,8 +13,6 @@
 #include "BluetoothClassicMidi.h"
 #endif
 
-// Temporary debug logging to file (Windows standalone has no console)
-
 //==============================================================================
 OrbitLooperAudioProcessorEditor::OrbitLooperAudioProcessorEditor(
     OrbitLooperAudioProcessor &p)
@@ -197,9 +195,17 @@ void OrbitLooperAudioProcessorEditor::paint(juce::Graphics &g) {
 void OrbitLooperAudioProcessorEditor::setWebUiReady(bool ready) {
   webUiReady.store(ready);
   if (ready) {
-    // A (re)loaded page starts with no state — re-arm the one-shot pushes
+    // A (re)loaded page starts with no state — the processor is the authority
     audioProcessor.midiStateChanged.store(true);
     audioProcessor.keyBindingsChanged.store(true);
+    lastPushed = {};
+    pushStoredSettings();
+
+    // These only act through the page: presses made while it was closed would
+    // otherwise fire now, long after the fact.
+    audioProcessor.pendingClickToggle.store(false);
+    audioProcessor.pendingPreCountToggle.store(false);
+    audioProcessor.pendingPlayClickToggle.store(false);
 
     // Force a zoom update as soon as the UI is ready
     webView->evaluateJavascript("if (window.setZoom) window.setZoom(" +
@@ -212,6 +218,45 @@ void OrbitLooperAudioProcessorEditor::setWebUiReady(bool ready) {
         "if (window.setStandaloneMode) window.setStandaloneMode(" +
         juce::String(isStandalone ? "true" : "false") + ");");
   }
+}
+
+void OrbitLooperAudioProcessorEditor::pushStoredSettings() {
+  using State = OrbitLooperAudioProcessor::LooperState;
+  const auto &p = audioProcessor;
+  const auto boolean = [](bool b) { return juce::String(b ? "true" : "false"); };
+
+  webView->evaluateJavascript(
+      "if(window.syncSettings)window.syncSettings(" +
+      juce::String(static_cast<int>(p.getMaxLoopLength())) + "," +
+      juce::String(p.getMaxLayerCount()) + "," +
+      jsQuoted(JucePlugin_VersionString) + ");");
+
+  // A click that already runs with the loop must not be restarted by the page
+  const int state = p.looperState.load();
+  const bool clickFollowsLoop = p.metroCurrentBeatForUI.load() >= 0 &&
+                                state != static_cast<int>(State::EMPTY) &&
+                                state != static_cast<int>(State::STOPPED);
+  webView->evaluateJavascript(
+      "if(window.syncRhythm)window.syncRhythm(" +
+      juce::String(juce::roundToInt(p.metroBPMSetting.load())) + "," +
+      juce::String(p.metroBeatsPerBarSetting.load()) + "," +
+      juce::String(p.metroNumBarsSetting.load()) + "," +
+      juce::String(static_cast<int>(p.metroAccentBits.load())) + "," +
+      juce::String(static_cast<int>(p.metroRegularBits.load())) + "," +
+      boolean(p.metroAudible.load()) + "," + boolean(clickFollowsLoop) + ");");
+
+#if JUCE_ANDROID
+  webView->evaluateJavascript(
+      "if(window.setMuteOnStartupState)window.setMuteOnStartupState(" +
+      boolean(p.muteOnStartup.load()) + ");");
+
+  // Seeds localStorage so updateBtClassicDevices can highlight the device
+  // (Requirement 7.2). Does NOT auto-connect (Requirement 7.3).
+  if (btClassicLastDeviceMac.isNotEmpty())
+    webView->evaluateJavascript(
+        "try{localStorage.setItem('btClassicLastDevice'," +
+        jsQuoted(btClassicLastDeviceMac) + ");}catch(e){}");
+#endif
 }
 
 void OrbitLooperAudioProcessorEditor::resized() {
@@ -260,6 +305,12 @@ void OrbitLooperAudioProcessorEditor::timerCallback() {
   if (!webUiReady.load())
     return;
 
+  // Once a second send everything, in case the page changed something itself
+  if (--ticksUntilFullPush <= 0) {
+    ticksUntilFullPush = 30;
+    lastPushed = {};
+  }
+
   try {
     pushLooperState();
     pushMidiState();
@@ -287,6 +338,15 @@ OrbitLooperAudioProcessorEditor::makeSettingsOptions() {
 juce::String OrbitLooperAudioProcessorEditor::jsQuoted(const juce::String &s) {
   // JSON string escaping produces a valid double-quoted JS string literal
   return juce::JSON::toString(juce::var(s), true);
+}
+
+void OrbitLooperAudioProcessorEditor::pushIfChanged(Push slot,
+                                                    const juce::String &script) {
+  auto &last = lastPushed[static_cast<size_t>(slot)];
+  if (script == last)
+    return;
+  last = script;
+  webView->evaluateJavascript(script);
 }
 
 void OrbitLooperAudioProcessorEditor::pushLooperState() {
@@ -324,8 +384,10 @@ void OrbitLooperAudioProcessorEditor::pushLooperState() {
       juce::String(recordBasisSec, 1) + ", " + juce::String(flashType) +
       ", " + juce::String(isArmed ? "true" : "false") + ", " +
       juce::String(isMuted ? "true" : "false") + ", " +
-      juce::String(audioProcessor.loopMode.load()) + "); }";
-  webView->evaluateJavascript(stateJS);
+      juce::String(audioProcessor.loopMode.load()) + ", " +
+      juce::String(audioProcessor.overdubArmEnabled.load() ? "true" : "false") +
+      "); }";
+  pushIfChanged(looperPush, stateJS);
 }
 
 void OrbitLooperAudioProcessorEditor::pushMidiState() {
@@ -350,43 +412,17 @@ void OrbitLooperAudioProcessorEditor::pushMidiState() {
 }
 
 void OrbitLooperAudioProcessorEditor::consumeUiToggleFlags() {
-  // Consume UI toggle flags from MIDI CC triggers
-  if (audioProcessor.pendingBarModeToggle.exchange(false))
-    webView->evaluateJavascript(
-        "if (window.toggleBarMode) window.toggleBarMode();");
+  // MIDI CC triggers for features that live in the page. Everything else is
+  // handled by the processor, so it also works with the window closed.
   if (audioProcessor.pendingClickToggle.exchange(false))
     webView->evaluateJavascript(
         "if (window.toggleClick) window.toggleClick();");
   if (audioProcessor.pendingPreCountToggle.exchange(false))
     webView->evaluateJavascript(
         "if (window.togglePreCount) window.togglePreCount();");
-  if (audioProcessor.pendingOverdubArmToggle.exchange(false))
-    webView->evaluateJavascript(
-        "if (window.toggleArmOverdub) window.toggleArmOverdub();");
   if (audioProcessor.pendingPlayClickToggle.exchange(false))
     webView->evaluateJavascript(
         "if (window.togglePlayClick) window.togglePlayClick();");
-  if (audioProcessor.pendingMonitorToggle.exchange(false))
-    webView->evaluateJavascript(
-        "if (window.toggleMonitor) window.toggleMonitor();");
-  if (audioProcessor.pendingLoopModeCycle.exchange(false))
-    webView->evaluateJavascript(
-        "if (window.toggleLoopModeCycle) window.toggleLoopModeCycle();");
-  if (audioProcessor.pendingSetClassicMode.exchange(false))
-    webView->evaluateJavascript(
-        "if (window.setLoopMode) window.setLoopMode(0);");
-  if (audioProcessor.pendingSetBeatsMode.exchange(false))
-    webView->evaluateJavascript(
-        "if (window.setLoopMode) window.setLoopMode(1);");
-  if (audioProcessor.pendingSetDynamicMode.exchange(false))
-    webView->evaluateJavascript(
-        "if (window.setLoopMode) window.setLoopMode(2);");
-  // Pan input shortcuts are handled via APVTS parameter directly in
-  // processStateChanges. The WebSliderParameterAttachment will sync the UI
-  // automatically.
-  audioProcessor.pendingPanInputLeft.exchange(false);
-  audioProcessor.pendingPanInputCenter.exchange(false);
-  audioProcessor.pendingPanInputRight.exchange(false);
 }
 
 void OrbitLooperAudioProcessorEditor::pushKeyBindings() {
@@ -408,7 +444,8 @@ void OrbitLooperAudioProcessorEditor::pushMetronomeBeat() {
   // Metronome beat feedback (visual highlighting + pre-count tracking)
   int beatInBar = audioProcessor.metroCurrentBeatForUI.load();
   int totalBeats = audioProcessor.metroTotalBeatCount.load();
-  webView->evaluateJavascript(
+  pushIfChanged(
+      beatPush,
       "if (window.updateMetroBeat) { window.updateMetroBeat(" +
       juce::String(beatInBar) + ", " + juce::String(totalBeats) + "); }");
 }
@@ -418,7 +455,8 @@ void OrbitLooperAudioProcessorEditor::pushMidiActivity() {
   int64_t lastActivity = audioProcessor.lastMidiActivityMs.load();
   int64_t now = juce::Time::currentTimeMillis();
   bool midiActive = (lastActivity > 0) && ((now - lastActivity) < 5000);
-  webView->evaluateJavascript(
+  pushIfChanged(
+      activityPush,
       "if(window.updateMidiActivity) window.updateMidiActivity(" +
       juce::String(midiActive ? "true" : "false") + ");");
 }
@@ -428,7 +466,8 @@ void OrbitLooperAudioProcessorEditor::androidTimerTasks() {
   // Push feedback-muted state for the mobile custom mute banner.
   // This is separate from the Monitor (speaker icon) toggle.
   bool fbMuted = audioProcessor.feedbackMuted.load();
-  webView->evaluateJavascript(
+  pushIfChanged(
+      mutePush,
       "if(window.setStandaloneMuteState){window.setStandaloneMuteState(" +
       juce::String(fbMuted ? "true" : "false") + ");}");
 
@@ -454,33 +493,12 @@ void OrbitLooperAudioProcessorEditor::androidTimerTasks() {
     }
   }
 
-  // Push muteOnStartup toggle state (once, on first frame after uiReady)
-  if (!muteOnStartupPushed) {
-    muteOnStartupPushed = true;
-    webView->evaluateJavascript(
-        "if(window.setMuteOnStartupState){window.setMuteOnStartupState(" +
-        juce::String(audioProcessor.muteOnStartup.load() ? "true" : "false") +
-        ");}");
-  }
-
-  // Push saved settings state (once, on first frame after uiReady)
-  // Syncs maxLoopSeconds, maxLayerCount, and inputMuted with the UI buttons
-  if (!settingsSyncPushed) {
-    settingsSyncPushed = true;
-    int maxLen = static_cast<int>(audioProcessor.getMaxLoopLength());
-    int maxLayers = audioProcessor.getMaxLayerCount();
-    bool monitorMuted = audioProcessor.inputMuted.load();
-    webView->evaluateJavascript(
-        "if(window.syncSettings){window.syncSettings(" +
-        juce::String(maxLen) + "," + juce::String(maxLayers) + "," +
-        juce::String(monitorMuted ? "true" : "false") + ");}");
-  }
-
   // Push Bluetooth Classic MIDI connection status to JS
   {
     auto btStatus = BluetoothClassicMidi::getLastCallbackStatus();
     auto btMac = BluetoothClassicMidi::getLastCallbackMac();
-    webView->evaluateJavascript(
+    pushIfChanged(
+        btStatusPush,
         "if(window.updateBtClassicStatus){window.updateBtClassicStatus(" +
         jsQuoted(btStatus) + "," + jsQuoted(btMac) + ");}");
 
@@ -493,20 +511,6 @@ void OrbitLooperAudioProcessorEditor::androidTimerTasks() {
       props.setValue("btClassicLastDevice", btMac);
       props.save();
       DBG("OrbitLooper: btClassicLastDevice persisted = " + btMac);
-    }
-  }
-
-  // Push stored BT Classic last device MAC to JS (once, on first frame after
-  // uiReady). Seeds localStorage so updateBtClassicDevices can highlight the
-  // device (Requirement 7.2). Does NOT auto-connect (Requirement 7.3).
-  if (!btClassicLastDevicePushed) {
-    btClassicLastDevicePushed = true;
-    if (btClassicLastDeviceMac.isNotEmpty()) {
-      webView->evaluateJavascript(
-          "try{localStorage.setItem('btClassicLastDevice'," +
-          jsQuoted(btClassicLastDeviceMac) + ");}catch(e){}");
-      DBG("OrbitLooper: btClassicLastDevice pushed to JS = " +
-          btClassicLastDeviceMac);
     }
   }
 
@@ -560,13 +564,6 @@ void OrbitLooperAudioProcessorEditor::parentHierarchyChanged() {
       if (auto *window = dynamic_cast<juce::DocumentWindow *>(top)) {
         window->setUsingNativeTitleBar(true);
       }
-      // On some platforms (like Linux), the top level standalone window doesn't
-      // automatically inherit the editor's constrainer min/max/aspect ratio
-      // accurately.
-      // if (auto *resizableWindow = dynamic_cast<juce::ResizableWindow *>(top))
-      // {
-      //   resizableWindow->setConstrainer(&constrainer);
-      // }
     }
   }
 }

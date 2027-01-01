@@ -149,6 +149,14 @@ function setupGainSlider(sliderEl, which) {
     });
 }
 
+// One complete edit, so hosts can record it as automation
+function setSliderOnce(sliderState, normalisedValue) {
+    if (!sliderState) return;
+    sliderState.sliderDragStarted();
+    sliderState.setNormalisedValue(normalisedValue);
+    sliderState.sliderDragEnded();
+}
+
 // ========== PAN KNOB LOGIC ==========
 function setupPanKnob(knobId, indicatorId, sliderState) {
     const knobEl = document.getElementById(knobId);
@@ -192,9 +200,7 @@ function setupPanKnob(knobId, indicatorId, sliderState) {
     });
 
     knobEl.addEventListener('dblclick', () => {
-        sliderState.sliderDragStarted();
-        sliderState.setNormalisedValue(0.5);
-        sliderState.sliderDragEnded();
+        setSliderOnce(sliderState, 0.5);
     });
 }
 
@@ -253,30 +259,19 @@ function initJuceBridge() {
 // ========== WIRE UP EDITABLE CONTROLS ==========
 makeEditable(inputGainValueEl, parseDbStr, function (val) {
     inputGainDB = Math.max(GAIN_MIN, Math.min(GAIN_MAX, val));
-    if (inputGainSliderState) {
-        var apvtsPct = (inputGainDB - GAIN_MIN) / (GAIN_MAX - GAIN_MIN);
-        inputGainSliderState.setNormalisedValue(apvtsPct);
-        inputGainSliderState.sliderDragEnded();
-    }
+    setSliderOnce(inputGainSliderState, (inputGainDB - GAIN_MIN) / (GAIN_MAX - GAIN_MIN));
     updateGainDisplay('input');
 }, 0);
 
 makeEditable(outputGainValueEl, parseDbStr, function (val) {
     outputGainDB = Math.max(GAIN_MIN, Math.min(GAIN_MAX, val));
-    if (outputGainSliderState) {
-        var apvtsPct = (outputGainDB - GAIN_MIN) / (GAIN_MAX - GAIN_MIN);
-        outputGainSliderState.setNormalisedValue(apvtsPct);
-        outputGainSliderState.sliderDragEnded();
-    }
+    setSliderOnce(outputGainSliderState, (outputGainDB - GAIN_MIN) / (GAIN_MAX - GAIN_MIN));
     updateGainDisplay('output');
 }, 0);
 
 makeEditable(loopLevelValueEl, parseDbStr, function (val) {
     loopLevel = Math.max(0, Math.min(100, val));
-    if (loopLevelSliderState) {
-        loopLevelSliderState.setNormalisedValue(loopLevel / 100.0);
-        loopLevelSliderState.sliderDragEnded();
-    }
+    setSliderOnce(loopLevelSliderState, loopLevel / 100.0);
     updateLoopLevelDisplay();
 }, 95);
 

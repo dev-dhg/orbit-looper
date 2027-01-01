@@ -46,9 +46,6 @@ docs/Handover-Linux-WebView.md
 Source/ui/public/index_old.html
 build_log.txt
 
-# Tests (unused)
-Tests/
-
 # Android — local machine config, Gradle cache, CMake build cache
 android/local.properties
 android/.gradle/

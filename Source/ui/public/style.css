@@ -21,7 +21,6 @@
     /* Knob */
     --knob-size: 200px;
     --knob-track: #1e1e2e;
-    --knob-fill: #33ff88;
 
     /* Glow effects */
     --glow-recording: 0 0 30px rgba(255, 51, 85, 0.4);
@@ -43,6 +42,7 @@
     box-sizing: border-box;
     -webkit-user-select: none;
     user-select: none;
+    -webkit-tap-highlight-color: transparent; /* no blue flash on phones */
 }
 
 html {
@@ -215,16 +215,6 @@ body {
     align-items: center;
     justify-content: center;
     margin-top: 8px;
-}
-
-.metro-row {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 12px;
-    margin-bottom: 8px;
-    flex-wrap: wrap;
-    /* Fix for overflow */
 }
 
 /* Playback ring (SVG canvas) */
@@ -587,13 +577,6 @@ body {
 .btn-record .btn-icon {
     width: 28px;
     height: 28px;
-}
-
-/* ============================================
-           LOOP LEVEL SLIDER (Replaced by Global Gain Controls)
-           ============================================ */
-.slider-fill.max-length {
-    background: var(--text-dim);
 }
 
 /* Integrated Meter Fill (Inside Slider Track) */
@@ -964,11 +947,6 @@ body {
     z-index: 2;
 }
 
-.gain-slider-fill.max-length,
-.gain-slider-fill.loop-level {
-    background: rgba(255, 170, 34, 0.4);
-}
-
 .gain-slider-thumb {
     position: absolute;
     top: 50%;
@@ -1061,76 +1039,6 @@ body {
     opacity: 1;
 }
 
-.auto-length-btn {
-    width: 20px;
-    height: 18px;
-    border-radius: 4px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    color: var(--text-dim);
-    font-size: 10px;
-    font-weight: 800;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: all 0.2s ease;
-    padding: 0;
-    margin-left: 8px;
-    flex-shrink: 0;
-}
-
-.auto-length-btn:hover {
-    border-color: var(--text-dim);
-    color: var(--text-primary);
-}
-
-.auto-length-btn.active {
-    color: var(--color-playing);
-    border-color: var(--color-playing);
-    background: rgba(51, 255, 136, 0.1);
-    box-shadow: 0 0 8px rgba(51, 255, 136, 0.2);
-}
-
-/* ============================================
-           RING FLASH ANIMATIONS
-           ============================================ */
-@keyframes flash-undo {
-    0% {
-        stroke: var(--color-overdubbing);
-        stroke-width: 10;
-        opacity: 1;
-    }
-
-    100% {
-        stroke: var(--color-overdubbing);
-        stroke-width: 6;
-        opacity: 0.3;
-    }
-}
-
-@keyframes flash-clear {
-    0% {
-        stroke: var(--color-recording);
-        stroke-width: 10;
-        opacity: 1;
-    }
-
-    100% {
-        stroke: var(--color-recording);
-        stroke-width: 6;
-        opacity: 0.3;
-    }
-}
-
-.ring-flash-undo {
-    animation: flash-undo 0.5s ease-out;
-}
-
-.ring-flash-clear {
-    animation: flash-clear 0.5s ease-out;
-}
-
 /* ============================================
            FOOTSWITCH INSTRUCTIONS
            ============================================ */
@@ -1172,22 +1080,6 @@ body {
 }
 
 /* ============================================
-           VERSION FOOTER
-           ============================================ */
-.version-footer {
-    width: 100%;
-    text-align: center;
-    padding: 6px 0 8px;
-}
-
-.version-text {
-    font-size: 9px;
-    letter-spacing: 1px;
-    color: var(--text-dim);
-    opacity: 0.5;
-}
-
-/* ============================================
            METRONOME PANEL (UPDATED)
            ============================================ */
 
@@ -1223,21 +1115,6 @@ body {
     letter-spacing: 1px;
     color: var(--text-dim);
     text-transform: uppercase;
-}
-
-.metro-label-status {
-    font-size: 9px;
-    font-weight: 600;
-    letter-spacing: 1px;
-    color: var(--text-secondary);
-    text-transform: uppercase;
-    min-width: 30px;
-}
-
-.metro-unit {
-    font-size: 9px;
-    color: var(--text-dim);
-    margin-left: 2px;
 }
 
 /* Toggle switches */

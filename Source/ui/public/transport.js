@@ -15,13 +15,9 @@ function handleRecordAction() {
 
 function startPreCount() {
     isPreCounting = true;
+    preCountRunning = lastTotalBeats <= 1;
     preCountTotalBeats = preCountBars * beatsPerBar;
-    preCountBeatsElapsed = 0;
-    preCountBeatsRemaining = preCountTotalBeats;
-    lastTotalBeats = -1;
-    var barsLeft = Math.ceil(preCountBeatsRemaining / beatsPerBar);
-    if (barsLeft < 1) barsLeft = 1;
-    stateText.textContent = 'COUNT IN ' + barsLeft;
+    stateText.textContent = 'COUNT IN ' + preCountBars;
     stateText.className = 'state-text countin';
     emitEventWithArgs('metroSetAudible', [1]);
     emitEvent('metroStart');
@@ -30,13 +26,11 @@ function startPreCount() {
 function cancelPreCount() {
     if (!isPreCounting) return;
     isPreCounting = false;
-    preCountBeatsRemaining = 0;
     emitEventWithArgs('metroSetAudible', [metronomeEnabled ? 1 : 0]);
     emitEvent('metroStop');
     clearBeatHighlights();
-    stateText.textContent = 'READY';
-    stateText.className = 'state-text empty';
-    _renderCache.stateKey = ''; // Force next updateLooperState to re-render
+    stateText.textContent = STATE_NAMES[currentState];
+    stateText.className = 'state-text ' + STATE_CLASSES[currentState];
 }
 
 // ========== TRANSPORT BUTTONS ==========
@@ -45,35 +39,32 @@ btnStop.addEventListener('pointerdown', function (e) { e.preventDefault(); if (i
 btnClear.addEventListener('pointerdown', function (e) { e.preventDefault(); if (isPreCounting) { cancelPreCount(); return; } emitEvent('looperClear'); });
 btnUndo.addEventListener('pointerdown', function (e) { e.preventDefault(); emitEvent('looperUndo'); });
 
+// The engine owns the arm setting (MIDI can change it too); the button follows
+// the state it pushes back.
 function toggleOverdubArm() {
-    overdubArmEnabled = !overdubArmEnabled;
-    btnArmOverdub.classList.toggle('active', overdubArmEnabled);
-    btnArmOverdub.setAttribute('aria-pressed', String(overdubArmEnabled));
-    emitEventWithArgs('setOverdubArm', [overdubArmEnabled ? 1 : 0]);
+    emitEventWithArgs('setOverdubArm', [overdubArmEnabled ? 0 : 1]);
 }
 btnArmOverdub.addEventListener('pointerdown', function (e) {
     e.preventDefault();
     toggleOverdubArm();
 });
-window.toggleArmOverdub = function () {
-    toggleOverdubArm();
-};
+
+function updateArmButton(enabled) {
+    if (enabled === overdubArmEnabled) return;
+    overdubArmEnabled = enabled;
+    btnArmOverdub.classList.toggle('active', enabled);
+    btnArmOverdub.setAttribute('aria-pressed', String(enabled));
+}
 
 var btnMonitor = document.getElementById('btnMonitor');
-if (btnMonitor) {
-    btnMonitor.addEventListener('pointerdown', function (e) {
-        e.preventDefault();
-        emitEvent('looperMonitor');
-    });
-}
-window.toggleMonitor = function () {
+btnMonitor.addEventListener('pointerdown', function (e) {
+    e.preventDefault();
     emitEvent('looperMonitor');
-};
+});
 
-window.toggleLoopModeCycle = function () {
-    var nextMode = (currentLoopMode + 1) % 3;
-    setLoopMode(nextMode);
-};
+function cycleLoopMode() {
+    setLoopMode((currentLoopMode + 1) % 3);
+}
 
 btnExport.addEventListener('pointerdown', function (e) { e.preventDefault(); emitEvent('looperExport'); });
 
@@ -251,20 +242,29 @@ function updateMetronomeEngine(forceRestart) {
 // ========== STATE UPDATE (called from C++) ==========
 // Render cache (_renderCache, declared in state.js): skip DOM writes when
 // nothing visual changed — this function runs at 30 Hz.
-window.updateLooperState = function (state, position, inputLevel, outputLevel, loopLengthSec, canUndo, recordBasisSec, flashType, isArmed, isMuted, loopMode) {
+window.updateLooperState = function (state, position, inputLevel, outputLevel, loopLengthSec, canUndo, recordBasisSec, flashType, isArmed, isMuted, loopMode, armEnabled) {
     try {
         updateLoopModeVisual(loopMode);
+        updateArmButton(armEnabled);
         overdubIsArmed = !!isArmed;
 
-        if (state === STATES.RECORDING && state !== prevLooperState && loopLengthSec === 0
-            && preCountEnabled && !isPreCounting) {
-            if (preCountJustCompleted) {
-                preCountJustCompleted = false;
-            } else {
-                emitEvent('looperClear');
-                startPreCount();
+        // Pedals and MIDI start recording in C++ directly. When a count-in is
+        // due or still running, throw that recording away and count first.
+        if (state === STATES.RECORDING) {
+            if (prevLooperState !== STATES.RECORDING && (preCountEnabled || isPreCounting)
+                && !preCountJustCompleted) {
+                if (!earlyRecordingCleared) {
+                    earlyRecordingCleared = true;
+                    emitEvent('looperClear');
+                }
+                if (!isPreCounting) startPreCount();
                 return;
             }
+            preCountJustCompleted = false;
+        } else {
+            earlyRecordingCleared = false;
+            // A count-in from STOPPED leads to an overdub, not a recording
+            if (state === STATES.PLAYING || state === STATES.OVERDUBBING) preCountJustCompleted = false;
         }
 
         currentState = state;
@@ -309,7 +309,7 @@ window.updateLooperState = function (state, position, inputLevel, outputLevel, l
         }
 
         var monitorIcon = document.getElementById('monitorIcon');
-        if (btnMonitor && monitorIcon && isMuted !== _renderCache.muted) {
+        if (monitorIcon && isMuted !== _renderCache.muted) {
             _renderCache.muted = isMuted;
             if (isMuted) {
                 btnMonitor.classList.add('muted');

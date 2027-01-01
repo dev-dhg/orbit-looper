@@ -25,10 +25,10 @@ On Android, the app uses your device's built-in mic and speakers by default. For
 
 1. Tap **Record** — the ring turns red and recording begins
 2. Play your instrument
-3. Tap **Record** again — the loop plays back immediately. You're now overdubbing (the ring turns orange)
-4. Tap **Record** again to add another layer on top
-5. Double Tap **Stop** to pause playback. Tap again to resume
-6. Double Tap and Hold **Clear** to clear all. Tap again to record
+3. Tap **Record** again — the loop plays back immediately
+4. Tap **Record** again to add a layer on top. With **Arm** on, the overdub starts when the loop comes round (the ring turns orange)
+5. Tap **Stop** to pause playback. Tap again to resume
+6. Tap **Clear** to clear all. Tap **Record** to start over
 
 That's it. You've just recorded and layered your first loop.
 
@@ -40,13 +40,13 @@ The circular row contains the primary performance controls. Arm Overdub, Monitor
 
 | Button | What it does |
 |--------|-------------|
-| **Record** | Start recording. Tap again to finish and begin overdubbing. Tap again to add more layers. |
+| **Record** | Start recording. Tap again to finish and play the loop. Tap again to overdub a layer, and again to finish it. |
 | **Stop / Play** | Stop playback (loop is kept in memory). Tap again to resume. |
 | **Clear** | Delete the entire loop and start fresh. |
 | **Undo** | Remove the last overdub layer. Works during playback or while stopped. |
 | **Arm Overdub** | Queue the next overdub to start exactly at the loop boundary (enabled by default). |
 | **Monitor** | Toggle live input pass-through. Useful with USB audio interfaces to avoid hearing double audio. |
-| **Export** | Save your loop as a 24-bit stereo WAV file (available while the loop is playing or stopped; the file matches the Loop Level you hear). |
+| **Export** | Save your loop as a 24-bit stereo WAV file (available while the loop is playing or stopped; the file matches the Loop Level you hear). You are asked before an existing file is replaced. |
 
 ---
 
@@ -117,7 +117,7 @@ The green dot in the Mapping panel shows when MIDI messages are being received. 
 ### BLE MIDI
 Most modern MIDI controllers connect via Bluetooth Low Energy (BLE). They appear automatically in the audio settings MIDI device list once paired at the OS level.
 
-If your BLE MIDI device doesn't appear in the list, it may have connected as a HID device and stopped advertising. Orbit Looper includes a patch that detects bonded BLE MIDI devices even when they're not actively advertising — so try pairing the device in Android's Bluetooth settings first, then check the MIDI device list again.
+If your BLE MIDI device doesn't appear in the list, it may have connected as a HID device and stopped advertising. Try removing it in Android's Bluetooth settings, switching the device off and on, and checking the MIDI device list again.
 
 ### Bluetooth Classic MIDI
 For devices that use the Serial Port Profile (SPP), open **Settings** and scroll to the "BLUETOOTH CLASSIC MIDI" section:
@@ -126,7 +126,7 @@ For devices that use the Serial Port Profile (SPP), open **Settings** and scroll
 3. The connection is remembered for next time
 
 ### Troubleshooting
-- **Device not appearing**: Make sure the device is paired in Android's Bluetooth settings first.
+- **Device not appearing**: Make sure the device is paired in Android's Bluetooth settings first, and that Orbit Looper has the "Nearby devices" permission.
 - **MIDI Chief interference**: If you have the MIDI Chief app installed, force-stop it before using Orbit Looper. It auto-connects to BLE MIDI devices and can steal the connection.
 - **Connection drops**: Some BLE MIDI devices disconnect after ~30 seconds of inactivity. This is typically a device firmware behavior, not an app issue.
 

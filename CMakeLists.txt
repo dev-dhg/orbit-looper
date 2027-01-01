@@ -271,3 +271,19 @@ if(UNIX AND NOT APPLE)
 
 
 endif()
+
+# ============================================
+# TESTS (off by default — see tests/LooperTests.cpp)
+# ============================================
+option(ORBITLOOPER_BUILD_TESTS "Build the engine tests" OFF)
+
+if(ORBITLOOPER_BUILD_TESTS)
+    enable_testing()
+    add_executable(OrbitLooperTests tests/LooperTests.cpp)
+    target_include_directories(OrbitLooperTests PRIVATE
+        Source $<TARGET_PROPERTY:OrbitLooper,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(OrbitLooperTests PRIVATE
+        $<TARGET_PROPERTY:OrbitLooper,COMPILE_DEFINITIONS>)
+    target_link_libraries(OrbitLooperTests PRIVATE OrbitLooper OrbitLooper_WebUI)
+    add_test(NAME engine COMMAND OrbitLooperTests)
+endif()

@@ -133,20 +133,16 @@ void OrbitLooperAudioProcessor::prepareToPlay(double sampleRate,
   currentSampleRate = sampleRate;
   const int tapeSamples = globalMaxSamples();
 
-  // Preserve the recorded loop across host re-prepares (DAW play/stop):
-  // only when the sample rate and tape size are unchanged and the loop is
-  // finalized. Mid-recording/overdubbing re-prepares still do a full reset.
-  const bool loopFinalized = (currentState == LooperState::PLAYING ||
-                              currentState == LooperState::STOPPED) &&
-                             masterLoopLength > 0 && numLayers > 0;
+  // Preserve the recorded loop across host re-prepares (DAW play/stop, audio
+  // device changes) as long as the sample rate is unchanged. A changed Global
+  // Max is applied by the allocator once the looper is empty again.
+  // A first recording still in progress is discarded.
+  if (currentState == LooperState::OVERDUBBING)
+    keepLoopWithoutOverdubbing();
 
-  if (sameRate && loopFinalized &&
-      layers[0].capacity.load() == tapeSamples) {
+  if (sameRate && hasFinishedLoop()) {
     readPosition = readPosition % masterLoopLength;
-    activeLayerIdx = -1;
-    footswitchAutoOverdub = false;
-    overdubArmed = false;
-    overdubArmedForUI.store(false);
+    disarmOverdub();
   } else {
     // Lazy layer storage (D1): allocate ONLY the base layer at the Global Max
     // ("tape length"). Overdub layers are allocated on demand by the
@@ -172,11 +168,12 @@ void OrbitLooperAudioProcessor::prepareToPlay(double sampleRate,
     layersInUseAtomic.store(0);
     masterLoopLength = 0;
     activeLayerIdx = -1;
-    footswitchAutoOverdub = false;
+    disarmOverdub();
     writePosition = 0;
     readPosition = 0;
     currentState = LooperState::EMPTY;
     looperState.store(static_cast<int>(LooperState::EMPTY));
+    loopLengthSeconds.store(0.0f);
     hasUndoLayer.store(false);
   }
 
@@ -190,11 +187,8 @@ void OrbitLooperAudioProcessor::prepareToPlay(double sampleRate,
   pendingFootswitchUp.store(false);
   pendingOverdub.store(false);
   pendingPlay.store(false);
-  pendingBarModeToggle.store(false);
-
   pendingClickToggle.store(false);
   pendingPreCountToggle.store(false);
-  uiFootswitchHeld = false;
 
   // Reset metronome DSP state
   pendingMetroStart.store(false);
@@ -218,7 +212,26 @@ void OrbitLooperAudioProcessor::prepareToPlay(double sampleRate,
   longPressTriggered = false;
 }
 
+bool OrbitLooperAudioProcessor::hasFinishedLoop() const {
+  return (currentState == LooperState::PLAYING ||
+          currentState == LooperState::STOPPED) &&
+         masterLoopLength > 0 && numLayers > 0;
+}
+
+void OrbitLooperAudioProcessor::keepLoopWithoutOverdubbing() {
+  finalizeOverdubLayer();
+  currentState = LooperState::PLAYING;
+  looperState.store(static_cast<int>(LooperState::PLAYING));
+}
+
 void OrbitLooperAudioProcessor::releaseResources() {
+  // Hosts call this on every stop, and the standalone app on every audio
+  // device change. The user's loop is not ours to free here.
+  if (currentState == LooperState::OVERDUBBING)
+    keepLoopWithoutOverdubbing();
+  if (hasFinishedLoop())
+    return;
+
   // Free all layer buffers
   for (auto &layer : layers) {
     layer.capacity.store(0);
@@ -244,21 +257,21 @@ int OrbitLooperAudioProcessor::globalMaxSamples() const {
 // Capacity target for the next overdub spare layer.
 int OrbitLooperAudioProcessor::requiredLayerCapacitySamples() const {
   const int cap = globalMaxSamples();
-
-  // Dynamic mode: overdubs may extend up to the Global Max.
-  if (loopMode.load() == static_cast<int>(LoopMode::Dynamic))
-    return cap;
-
-  // Classic/Bars: overdubs are locked to the master loop length.
-  // loopLengthSeconds is the audio thread's published master length; add a
-  // small headroom for float rounding.
   const float masterSec = loopLengthSeconds.load();
   if (masterSec <= 0.0f)
     return cap; // No loop yet — size for the worst case
 
+  // loopLengthSeconds is the audio thread's published master length; add a
+  // small headroom for float rounding. A layer always covers the whole loop,
+  // also when the Global Max was lowered after recording it.
   const int needed =
       static_cast<int>(masterSec * currentSampleRate) + 256;
-  return std::min(needed, cap);
+
+  // Dynamic mode: overdubs may extend up to the Global Max.
+  // Classic/Bars: overdubs are locked to the master loop length.
+  return loopMode.load() == static_cast<int>(LoopMode::Dynamic)
+             ? std::max(needed, cap)
+             : needed;
 }
 
 // Resize/zero one layer's storage off the audio thread. Uses a
@@ -359,12 +372,6 @@ void OrbitLooperAudioProcessor::triggerClear() { pendingClear.store(true); }
 
 void OrbitLooperAudioProcessor::triggerUndo() { pendingUndo.store(true); }
 
-void OrbitLooperAudioProcessor::triggerFootswitch() {
-  // Footswitch single press: same state cycling as Record
-  // (This is called for UI button click - not MIDI CC or keyboard gesture)
-  pendingRecord.store(true);
-}
-
 void OrbitLooperAudioProcessor::triggerFootswitchDown() {
   pendingFootswitchDown.store(true);
 }
@@ -460,9 +467,12 @@ void OrbitLooperAudioProcessor::processMetronome(float *outL, float *outR,
   if (!clickActive)
     return;
 
-  // Read current settings (can change mid-block — that's fine)
-  float bpmVal = metroBPMSetting.load();
-  samplesPerBeat = currentSampleRate * 60.0 / static_cast<double>(bpmVal);
+  // A new tempo keeps our place within the beat. Keeping the sample count
+  // instead would fire every beat that the longer count already covers.
+  const double newSamplesPerBeat =
+      currentSampleRate * 60.0 / static_cast<double>(metroBPMSetting.load());
+  samplesSinceLastBeat *= newSamplesPerBeat / samplesPerBeat;
+  samplesPerBeat = newSamplesPerBeat;
   int bpb = metroBeatsPerBarSetting.load();
   uint16_t accentBits = metroAccentBits.load();
   uint16_t regularBits = metroRegularBits.load();
@@ -638,20 +648,6 @@ void OrbitLooperAudioProcessor::processMidiMessages(
   for (const auto metadata : midi) {
     const auto msg = metadata.getMessage();
 
-#if JUCE_ANDROID
-    // Diagnostic: log every message type when MIDI learn is active.
-    if (midiLearnActive.load()) {
-      juce::Logger::writeToLog("OrbitLooper MIDI-LEARN: ch=" + juce::String(msg.getChannel()) +
-          " isCC=" + juce::String(msg.isController() ? "Y" : "N") +
-          " isNote=" + juce::String(msg.isNoteOnOrOff() ? "Y" : "N") +
-          (msg.isController()
-               ? (" cc=" + juce::String(msg.getControllerNumber()) +
-                  " val=" + juce::String(msg.getControllerValue()) +
-                  " threshold=" + juce::String(CC_TRIGGER_THRESHOLD))
-               : juce::String("")));
-    }
-#endif
-
     if (!msg.isController())
       continue;
 
@@ -688,23 +684,8 @@ void OrbitLooperAudioProcessor::processMidiMessages(
         if (static_cast<MidiAction>(i) == MidiAction::Footswitch) {
           if (isHigh && !ccWasHigh[static_cast<size_t>(i)]) {
             // Rising edge - CC pressed: act immediately
-            juce::Logger::writeToLog("OrbitLooper TRIGGER: Footswitch cc=" +
-                juce::String(cc) + " val=" + juce::String(value));
-            int64_t doublePressWindow = static_cast<int64_t>(
-                (DOUBLE_PRESS_MS / 1000.0) * currentSampleRate);
-            if (lastFootswitchPressTime > 0 &&
-                (totalSamplesProcessed - lastFootswitchPressTime) <
-                    doublePressWindow) {
-              // Second press within window → double press (stop)
-              handleFootswitchDoublePress();
-            } else {
-              // Immediate single press action
-              handleFootswitchSinglePress();
-            }
-            lastFootswitchPressTime = totalSamplesProcessed;
+            handleFootswitchPress();
             footswitchHeld = true;
-            footswitchPressStart = totalSamplesProcessed;
-            longPressTriggered = false;
           } else if (!isHigh && ccWasHigh[static_cast<size_t>(i)]) {
             // Falling edge - just reset held state
             footswitchHeld = false;
@@ -715,8 +696,6 @@ void OrbitLooperAudioProcessor::processMidiMessages(
 
         // All other actions: simple rising-edge trigger
         if (isHigh && !ccWasHigh[static_cast<size_t>(i)]) {
-          juce::Logger::writeToLog("OrbitLooper TRIGGER: action=" +
-              juce::String(i) + " cc=" + juce::String(cc) + " val=" + juce::String(value));
           switch (static_cast<MidiAction>(i)) {
           case MidiAction::Record:
             pendingRecord.store(true);
@@ -734,7 +713,8 @@ void OrbitLooperAudioProcessor::processMidiMessages(
             pendingOverdub.store(true);
             break;
           case MidiAction::BarMode:
-            pendingBarModeToggle.store(true);
+          case MidiAction::LoopModeCycle:
+            pendingLoopModeCycle.store(true);
             break;
           case MidiAction::Click:
             pendingClickToggle.store(true);
@@ -743,7 +723,7 @@ void OrbitLooperAudioProcessor::processMidiMessages(
             pendingPreCountToggle.store(true);
             break;
           case MidiAction::ArmOverdub:
-            pendingOverdubArmToggle.store(true);
+            overdubArmEnabled.store(!overdubArmEnabled.load());
             break;
           case MidiAction::PlayClick:
             pendingPlayClickToggle.store(true);
@@ -752,10 +732,7 @@ void OrbitLooperAudioProcessor::processMidiMessages(
             pendingPlay.store(true);
             break;
           case MidiAction::Monitor:
-            pendingMonitorToggle.store(true);
-            break;
-          case MidiAction::LoopModeCycle:
-            pendingLoopModeCycle.store(true);
+            triggerMonitorToggle();
             break;
           case MidiAction::ClassicMode:
             pendingSetClassicMode.store(true);
@@ -804,9 +781,7 @@ void OrbitLooperAudioProcessor::resetLooperToEmpty() {
   layersInUseAtomic.store(0);
   masterLoopLength = 0;
   activeLayerIdx = -1;
-  footswitchAutoOverdub = false;
-  overdubArmed = false;
-  overdubArmedForUI.store(false);
+  disarmOverdub();
   writePosition = 0;
   readPosition = 0;
   currentState = LooperState::EMPTY;
@@ -815,6 +790,11 @@ void OrbitLooperAudioProcessor::resetLooperToEmpty() {
   recordBasisSeconds.store(0.0f);
   hasUndoLayer.store(false);
   triggerAsyncUpdate();
+}
+
+void OrbitLooperAudioProcessor::disarmOverdub() {
+  overdubArmed = false;
+  overdubArmedForUI.store(false);
 }
 
 // Finalize the base recording (layer 0) at the given length and make the
@@ -858,15 +838,53 @@ void OrbitLooperAudioProcessor::finalizeOverdubLayer() {
       readPosition = readPosition % masterLoopLength;
   }
   activeLayerIdx = -1;
-  footswitchAutoOverdub = false;
   hasUndoLayer.store(numLayers > 1);
+}
+
+// Remove the last `count` overdub layers (never the base layer). A layer still
+// being overdubbed counts as one of them, and playback carries on.
+void OrbitLooperAudioProcessor::undoLayers(int count) {
+  if (numLayers <= 1)
+    return;
+
+  for (; count > 0 && numLayers > 1; --count) {
+    numLayers--;
+    auto &removed = layers[static_cast<size_t>(numLayers)];
+    // Retire the slot: capacity 0 blocks reuse until the message-thread
+    // allocator has zeroed it (no giant memset on the audio thread).
+    removed.length = 0;
+    removed.capacity.store(0);
+    removed.needsCleanup.store(true);
+  }
+  layersInUseAtomic.store(numLayers);
+  triggerAsyncUpdate();
+
+  // Recalculate master loop length
+  masterLoopLength = 0;
+  for (int i = 0; i < numLayers; ++i)
+    masterLoopLength =
+        std::max(masterLoopLength, layers[static_cast<size_t>(i)].length);
+
+  loopLengthSeconds.store(static_cast<float>(masterLoopLength) /
+                          static_cast<float>(currentSampleRate));
+  readPosition = masterLoopLength > 0 ? readPosition % masterLoopLength : 0;
+
+  activeLayerIdx = -1;
+  disarmOverdub(); // The user has to ask again for a new overdub
+  hasUndoLayer.store(numLayers > 1);
+  undoTriggered.store(true); // Flash orange ring
+
+  // If we were overdubbing, go back to playing
+  if (currentState == LooperState::OVERDUBBING) {
+    currentState = LooperState::PLAYING;
+    looperState.store(static_cast<int>(LooperState::PLAYING));
+  }
 }
 
 // Begin a new overdub layer writing from fromPosition. Returns false when
 // the layer cap is reached, no loop exists, or the spare layer's storage is
 // not ready yet (caller state is unchanged).
-bool OrbitLooperAudioProcessor::startOverdubLayer(int fromPosition,
-                                                  bool viaFootswitch) {
+bool OrbitLooperAudioProcessor::startOverdubLayer(int fromPosition) {
   if (numLayers >= maxLayerCount.load() || masterLoopLength <= 0)
     return false;
 
@@ -901,9 +919,6 @@ bool OrbitLooperAudioProcessor::startOverdubLayer(int fromPosition,
   }
 
   newLayer.length = 0;
-  // Footswitch-initiated overdubs (with prior overdubs present) get the
-  // 2-layer undo treatment — see pendingUndo.
-  footswitchAutoOverdub = viaFootswitch && (numLayers > 2);
   hasUndoLayer.store(true);
   readPosition = fromPosition;
   writePosition = fromPosition;
@@ -1022,23 +1037,22 @@ void OrbitLooperAudioProcessor::renderOverdubSegment(
 
 // Shared PLAYING-state record/overdub press behavior: disarm if armed, arm
 // if arming is enabled, otherwise start an immediate overdub.
-void OrbitLooperAudioProcessor::toggleArmOrStartOverdub(bool viaFootswitch) {
+void OrbitLooperAudioProcessor::toggleArmOrStartOverdub() {
   if (overdubArmed) {
     // Already armed — toggle OFF (disarm)
-    overdubArmed = false;
-    overdubArmedForUI.store(false);
+    disarmOverdub();
   } else if (overdubArmEnabled.load() && numLayers < maxLayerCount.load() &&
              masterLoopLength > 0) {
     // Arm: queue overdub for next loop boundary
     overdubArmed = true;
     overdubArmedForUI.store(true);
   } else {
-    startOverdubLayer(readPosition, viaFootswitch);
+    startOverdubLayer(readPosition);
   }
 }
 
-// Render samples [fromSample, numSamples) as PLAYING after an in-block
-// state transition (overdub auto-stop). Advances readPosition.
+// Render samples [fromSample, numSamples) as PLAYING after an in-block state
+// transition (recording or overdub auto-stop). Advances readPosition.
 void OrbitLooperAudioProcessor::renderPlaybackTail(
     const float *inL, const float *inR, float *outL, float *outR,
     int fromSample, int numSamples, bool isInputMuted, float inPanL,
@@ -1136,53 +1150,8 @@ void OrbitLooperAudioProcessor::processStateChanges() {
   }
 
   // Handle undo (remove last layer)
-  if (pendingUndo.exchange(false)) {
-    if (numLayers > 1) {
-      int layersToRemove = 1;
-
-      // If currently overdubbing via footswitch auto-overdub, remove 2 layers:
-      // the incidental overdub that single-press started + the previous one
-      if (currentState == LooperState::OVERDUBBING && footswitchAutoOverdub &&
-          numLayers > 2)
-        layersToRemove = 2;
-
-      for (int r = 0; r < layersToRemove && numLayers > 1; ++r) {
-        numLayers--;
-        auto &removed = layers[static_cast<size_t>(numLayers)];
-        // Retire the slot: capacity 0 blocks reuse until the message-thread
-        // allocator has zeroed it (no giant memset on the audio thread).
-        removed.length = 0;
-        removed.capacity.store(0);
-        removed.needsCleanup.store(true);
-      }
-      layersInUseAtomic.store(numLayers);
-      triggerAsyncUpdate();
-
-      // Recalculate master loop length
-      masterLoopLength = 0;
-      for (int i = 0; i < numLayers; ++i)
-        masterLoopLength =
-            std::max(masterLoopLength, layers[static_cast<size_t>(i)].length);
-
-      loopLengthSeconds.store(static_cast<float>(masterLoopLength) /
-                              static_cast<float>(currentSampleRate));
-      if (masterLoopLength > 0)
-        readPosition = readPosition % masterLoopLength;
-      else
-        readPosition = 0;
-
-      activeLayerIdx = -1;
-      footswitchAutoOverdub = false;
-      hasUndoLayer.store(numLayers > 1);
-      undoTriggered.store(true); // Flash orange ring
-
-      // If we were overdubbing, go back to playing
-      if (currentState == LooperState::OVERDUBBING) {
-        currentState = LooperState::PLAYING;
-        looperState.store(static_cast<int>(LooperState::PLAYING));
-      }
-    }
-  }
+  if (pendingUndo.exchange(false))
+    undoLayers(1);
 
   // Handle stop (also acts as Play/Stop toggle)
   if (pendingStop.exchange(false)) {
@@ -1200,8 +1169,7 @@ void OrbitLooperAudioProcessor::processStateChanges() {
       currentState = LooperState::STOPPED;
     } else if (currentState == LooperState::PLAYING) {
       currentState = LooperState::STOPPED;
-      overdubArmed = false;
-      overdubArmedForUI.store(false);
+      disarmOverdub();
     } else if (currentState == LooperState::STOPPED && masterLoopLength > 0) {
       // Toggle: if stopped and we have layers, start playing
       readPosition = 0;
@@ -1257,9 +1225,18 @@ void OrbitLooperAudioProcessor::handleRecordTrigger() {
     if (cap0 <= 0)
       break;
 
+    // Publish the claim, then re-validate (same handshake as
+    // startOverdubLayer): the allocator may be about to resize the tape.
+    layersInUseAtomic.store(1);
+    if (layers[0].capacity.load() != cap0) {
+      layersInUseAtomic.store(0);
+      triggerAsyncUpdate();
+      break;
+    }
+
     activeLayerIdx = 0;
     writePosition = 0;
-    layersInUseAtomic.store(1);
+    recordCapacity = cap0;
     currentState = LooperState::RECORDING;
 
     // Fixed Length Modes: Instantly lock duration upon starting recording
@@ -1298,7 +1275,7 @@ void OrbitLooperAudioProcessor::handleRecordTrigger() {
 
   case LooperState::PLAYING:
     // Start overdubbing on a new layer (or arm if arm-toggle enabled)
-    toggleArmOrStartOverdub(false);
+    toggleArmOrStartOverdub();
     break;
 
   case LooperState::OVERDUBBING:
@@ -1320,7 +1297,7 @@ void OrbitLooperAudioProcessor::handleOverdubTrigger() {
   // Dedicated overdub: only from PLAYING, STOPPED, or OVERDUBBING
   switch (currentState) {
   case LooperState::PLAYING:
-    toggleArmOrStartOverdub(false);
+    toggleArmOrStartOverdub();
     break;
 
   case LooperState::OVERDUBBING:
@@ -1347,6 +1324,22 @@ void OrbitLooperAudioProcessor::handleOverdubTrigger() {
 // Footswitch gesture handlers
 //==============================================================================
 
+// Common to MIDI and keyboard/UI presses: a second press inside the window is
+// a double press, anything else acts immediately.
+void OrbitLooperAudioProcessor::handleFootswitchPress() {
+  const auto doublePressWindow =
+      static_cast<int64_t>((DOUBLE_PRESS_MS / 1000.0) * currentSampleRate);
+  if (lastFootswitchPressTime > 0 &&
+      (totalSamplesProcessed - lastFootswitchPressTime) < doublePressWindow)
+    handleFootswitchDoublePress();
+  else
+    handleFootswitchSinglePress();
+
+  lastFootswitchPressTime = totalSamplesProcessed;
+  footswitchPressStart = totalSamplesProcessed;
+  longPressTriggered = false;
+}
+
 void OrbitLooperAudioProcessor::handleFootswitchSinglePress() {
   // Same cycling as Record:
   // EMPTY→RECORDING, RECORDING→PLAYING, PLAYING→OVERDUBBING,
@@ -1360,9 +1353,8 @@ void OrbitLooperAudioProcessor::handleFootswitchSinglePress() {
     break;
 
   case LooperState::PLAYING:
-    // Footswitch into overdub: respect arm toggle. Footswitch-initiated
-    // overdubs get the 2-layer undo treatment (see pendingUndo).
-    toggleArmOrStartOverdub(true);
+    // Footswitch into overdub: respect arm toggle
+    toggleArmOrStartOverdub();
     looperState.store(static_cast<int>(currentState));
     break;
 
@@ -1387,11 +1379,12 @@ void OrbitLooperAudioProcessor::handleFootswitchDoublePress() {
     // Finalize base layer (no auto-length push on the double-press stop path)
     finishBaseLayer(writePosition);
   } else if (currentState == LooperState::OVERDUBBING) {
-    finalizeOverdubLayer();
+    // Only the first press of this double press can have started it (a press
+    // while overdubbing ends the overdub), so it is not a take to keep.
+    undoLayers(1);
   }
   if (currentState != LooperState::EMPTY) {
-    overdubArmed = false;
-    overdubArmedForUI.store(false);
+    disarmOverdub();
     currentState = LooperState::STOPPED;
     looperState.store(static_cast<int>(LooperState::STOPPED));
   }
@@ -1402,11 +1395,12 @@ void OrbitLooperAudioProcessor::handleFootswitchLongPress() {
   // - PLAYING/OVERDUBBING: Undo last layer
   // - STOPPED: Clear all (Stop & Clear) - acts as "2x Tap + Hold" if preceded
   // by double tap stop
-  if ((currentState == LooperState::PLAYING ||
-       currentState == LooperState::OVERDUBBING) &&
-      numLayers > 1) {
-    // Long press while playing or overdubbing with layers = undo last overdub
-    pendingUndo.store(true);
+  if (currentState == LooperState::PLAYING) {
+    undoLayers(1);
+  } else if (currentState == LooperState::OVERDUBBING) {
+    // The press itself started this overdub: drop it and the layer the user
+    // wants to undo.
+    undoLayers(2);
   } else if (currentState == LooperState::STOPPED) {
     // Long press while stopped = clear all
     pendingClear.store(true);
@@ -1426,9 +1420,7 @@ void OrbitLooperAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
     while (gBtClassicMidiQueue.pop (slot))
     {
       midiMessages.addEvent (slot.data, static_cast<int> (slot.size), 0);
-      lastMidiActivityMs.store (
-          static_cast<int64_t> (juce::Time::getMillisecondCounter()),
-          std::memory_order_relaxed);
+      lastMidiActivityMs.store (juce::Time::currentTimeMillis());
     }
   }
 #endif
@@ -1439,23 +1431,9 @@ void OrbitLooperAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
 
   // Process UI footswitch down/up (keyboard/button gesture detection)
   // Ditto-style: act immediately on press-down
-  if (pendingFootswitchDown.exchange(false)) {
-    if (!uiFootswitchHeld) {
-      // Act immediately on press
-      int64_t doublePressWindow =
-          static_cast<int64_t>((DOUBLE_PRESS_MS / 1000.0) * currentSampleRate);
-      if (lastFootswitchPressTime > 0 &&
-          (totalSamplesProcessed - lastFootswitchPressTime) <
-              doublePressWindow) {
-        handleFootswitchDoublePress();
-      } else {
-        handleFootswitchSinglePress();
-      }
-      lastFootswitchPressTime = totalSamplesProcessed;
-      uiFootswitchHeld = true;
-      footswitchPressStart = totalSamplesProcessed;
-      longPressTriggered = false;
-    }
+  if (pendingFootswitchDown.exchange(false) && !uiFootswitchHeld) {
+    handleFootswitchPress();
+    uiFootswitchHeld = true;
   }
 
   if (pendingFootswitchUp.exchange(false)) {
@@ -1502,10 +1480,12 @@ void OrbitLooperAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   const float inputGainLin = juce::Decibels::decibelsToGain(inputGainDB);
   const float outputGainLin = juce::Decibels::decibelsToGain(outputGainDB);
 
-  const float inPanL = std::min(1.0f, 1.0f - inputPan);
-  const float inPanR = std::min(1.0f, 1.0f + inputPan);
-  const float outPanL = std::min(1.0f, 1.0f - outputPan);
-  const float outPanR = std::min(1.0f, 1.0f + outputPan);
+  // With a single output both sides share one channel, so pan has no meaning
+  const bool stereoOut = totalNumOutputChannels > 1;
+  const float inPanL = stereoOut ? std::min(1.0f, 1.0f - inputPan) : 1.0f;
+  const float inPanR = stereoOut ? std::min(1.0f, 1.0f + inputPan) : 1.0f;
+  const float outPanL = stereoOut ? std::min(1.0f, 1.0f - outputPan) : 1.0f;
+  const float outPanR = stereoOut ? std::min(1.0f, 1.0f + outputPan) : 1.0f;
 
   const int numSamples = buffer.getNumSamples();
 
@@ -1584,7 +1564,7 @@ void OrbitLooperAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   case LooperState::RECORDING: {
     // Record input into base layer (layer 0), pass-through dry signal
     auto &baseLayer = layers[0];
-    const int cap0 = baseLayer.capacity.load();
+    const int cap0 = recordCapacity;
     // Clear ahead to avoid stale data (block-level for efficiency)
     int clearStart = writePosition;
     int clearEnd = std::min(writePosition + numSamples + 1024, cap0);
@@ -1595,9 +1575,11 @@ void OrbitLooperAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
                                          clearEnd - clearStart);
     }
 
-    // Fixed Length Modes (Classic/Bars): auto-stop at the locked length
-    const bool recNonDynamicMode =
-        (loopMode.load() != static_cast<int>(LoopMode::Dynamic));
+    // Auto-stop at the locked length (Classic/Bars) or the end of the tape
+    const bool lockedLength =
+        masterLoopLength > 0 &&
+        loopMode.load() != static_cast<int>(LoopMode::Dynamic);
+    const int stopAt = lockedLength ? std::min(masterLoopLength, cap0) : cap0;
 
     for (int i = 0; i < numSamples; ++i) {
       float inMono = (inputL[i] + inputR[i]) * 0.5f;
@@ -1613,20 +1595,16 @@ void OrbitLooperAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
       peakOut = std::max(peakOut,
                          std::max(std::abs(outputL[i]), std::abs(outputR[i])));
 
-      if (recNonDynamicMode && masterLoopLength > 0 &&
-          writePosition >= masterLoopLength) {
-        finishBaseLayer(masterLoopLength);
+      if (writePosition >= stopAt) {
+        finishBaseLayer(stopAt);
         currentState = LooperState::PLAYING;
         looperState.store(static_cast<int>(LooperState::PLAYING));
+
+        // The loop starts on the very next sample, inside this block
+        renderPlaybackTail(inputL, inputR, outputL, outputR, i + 1, numSamples,
+                           isInputMuted, inPanL, inPanR, loopLevel, peakOut);
         break;
       }
-    }
-
-    // If we've hit the end of the tape (Global Max), auto-stop recording
-    if (currentState == LooperState::RECORDING && writePosition >= cap0) {
-      finishBaseLayer(cap0);
-      currentState = LooperState::PLAYING;
-      looperState.store(static_cast<int>(LooperState::PLAYING));
     }
 
     break;
@@ -1678,8 +1656,7 @@ void OrbitLooperAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
 
         // Overdub Arm: engage at the loop boundary
         if (overdubArmed) {
-          overdubArmed = false;
-          overdubArmedForUI.store(false);
+          disarmOverdub();
           if (startOverdubLayer(readPosition)) {
             looperState.store(static_cast<int>(LooperState::OVERDUBBING));
             // Continue the remainder of the block in OVERDUBBING so no dry
@@ -1746,7 +1723,7 @@ void OrbitLooperAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
     // auto-stop: the locked master length (Classic/Bars) or the full tape
     // (Dynamic). Matches recordBasisSeconds sent to the UI.
     const int basisSamples =
-        masterLoopLength > 0 ? masterLoopLength : layers[0].capacity.load();
+        masterLoopLength > 0 ? masterLoopLength : recordCapacity;
     playbackPosition.store(basisSamples > 0
                                ? static_cast<float>(writePosition) /
                                      static_cast<float>(basisSamples)
@@ -1764,7 +1741,16 @@ juce::AudioProcessorEditor *OrbitLooperAudioProcessor::createEditor() {
 }
 
 //==============================================================================
-void OrbitLooperAudioProcessor::exportLoopToWav(const juce::File &file) {
+bool OrbitLooperAudioProcessor::exportLoopToWav(const juce::File &file) {
+  // Write next to the target first, so a failed export never costs the user
+  // the file that was there before.
+  juce::TemporaryFile temp(file);
+  return exportLoopToWav(temp.getFile().createOutputStream()) &&
+         temp.getFile().moveFileTo(file);
+}
+
+bool OrbitLooperAudioProcessor::exportLoopToWav(
+    std::unique_ptr<juce::OutputStream> outputStream) {
   // Message-thread mixdown. Only export while the loop is stable — in
   // RECORDING/OVERDUBBING the audio thread is writing the very buffers we
   // would read. Snapshot counts/lengths first and clamp by the published
@@ -1773,7 +1759,7 @@ void OrbitLooperAudioProcessor::exportLoopToWav(const juce::File &file) {
   const int state = looperState.load();
   if (state != static_cast<int>(LooperState::PLAYING) &&
       state != static_cast<int>(LooperState::STOPPED))
-    return;
+    return false;
 
   const int layerCount =
       std::clamp(layersInUseAtomic.load(), 0, static_cast<int>(MAX_LAYERS));
@@ -1786,17 +1772,8 @@ void OrbitLooperAudioProcessor::exportLoopToWav(const juce::File &file) {
     exportMaster = std::max(exportMaster, layerLengths[l]);
   }
 
-  if (exportMaster <= 0 || layerCount <= 0)
-    return;
-
-  // Delete existing file if any
-  if (file.existsAsFile())
-    file.deleteFile();
-
-  std::unique_ptr<juce::OutputStream> outputStream(
-      file.createOutputStream().release());
-  if (outputStream == nullptr)
-    return;
+  if (exportMaster <= 0 || layerCount <= 0 || outputStream == nullptr)
+    return false;
 
   juce::WavAudioFormat wavFormat;
   const int numChannels = 2;
@@ -1808,33 +1785,35 @@ void OrbitLooperAudioProcessor::exportLoopToWav(const juce::File &file) {
                         .withNumChannels(numChannels)
                         .withBitsPerSample(bitsPerSample));
 
-  if (writer != nullptr) {
-    // Mix down all layers into a single buffer using modulo per layer
-    juce::AudioBuffer<float> exportBuffer(numChannels, exportMaster);
-    exportBuffer.clear();
+  if (writer == nullptr)
+    return false;
 
+  // Match playback: apply loop_level so the file sounds like what the user
+  // hears, and so summing up to 8 layers can't trivially clip the 24-bit int.
+  const float level = apvts.getRawParameterValue("loop_level")->load() / 100.0f;
+
+  // Mix and write in chunks; layers shorter than the master loop tile
+  constexpr int chunkSize = 65536;
+  juce::AudioBuffer<float> mix(numChannels, std::min(chunkSize, exportMaster));
+  for (int start = 0; start < exportMaster; start += chunkSize) {
+    const int count = std::min(chunkSize, exportMaster - start);
+    mix.clear();
     for (int l = 0; l < layerCount; ++l) {
       const auto &layer = layers[static_cast<size_t>(l)];
       const int len = layerLengths[l];
-      if (len > 0) {
-        for (int s = 0; s < exportMaster; ++s) {
-          int layerPos = s % len;
-          exportBuffer.addSample(0, s,
-                                 layer.bufferL[static_cast<size_t>(layerPos)]);
-          exportBuffer.addSample(1, s,
-                                 layer.bufferR[static_cast<size_t>(layerPos)]);
-        }
+      for (int done = 0; len > 0 && done < count;) {
+        const int from = (start + done) % len;
+        const int n = std::min(count - done, len - from);
+        mix.addFrom(0, done, layer.bufferL.data() + from, n);
+        mix.addFrom(1, done, layer.bufferR.data() + from, n);
+        done += n;
       }
     }
-
-    // Match playback: apply loop_level so the file sounds like what the user
-    // hears, and so summing up to 8 layers can't trivially clip the 24-bit int.
-    const float exportLoopLevel =
-        apvts.getRawParameterValue("loop_level")->load() / 100.0f;
-    exportBuffer.applyGain(exportLoopLevel);
-
-    writer->writeFromAudioSampleBuffer(exportBuffer, 0, exportMaster);
+    mix.applyGain(level);
+    if (!writer->writeFromAudioSampleBuffer(mix, 0, count))
+      return false;
   }
+  return writer->flush();
 }
 
 //==============================================================================

@@ -13,7 +13,7 @@ Developer reference for the Android build, architecture, and platform-specific i
 - [Mute on Startup](#mute-on-startup)
 - [BLE MIDI](#ble-midi)
 - [Bluetooth Classic MIDI Bridge](#bluetooth-classic-midi-bridge)
-- [BLE MIDI Bonded Device Patch](#ble-midi-bonded-device-patch)
+- [BLE MIDI Devices Missing From the Scan](#ble-midi-devices-missing-from-the-scan)
 - [JUCE Standalone on Android](#juce-standalone-on-android)
 - [Persistent Settings](#persistent-settings)
 - [Known Limitations](#known-limitations)
@@ -227,7 +227,7 @@ The BLE MIDI latency fix removed the CC value threshold from MIDI Learn — any 
 
 ### MIDI Activity Indicator
 
-A green dot in the Mapping modal shows BLE MIDI connection status. It's driven by `lastMidiActivityMs` — if no CC message is received within 5 seconds, the dot disappears.
+A green dot in the Mapping modal shows BLE MIDI connection status. It's driven by `lastMidiActivityMs` — if no MIDI message is received within 5 seconds, the dot turns grey.
 
 ---
 
@@ -262,6 +262,7 @@ A Java-side bridge that opens SPP/RFCOMM sockets to paired Bluetooth Classic dev
 - **`BluetoothClassicMidiService`** (Java): Opens SPP/RFCOMM sockets to paired BT Classic devices. Contains a `MidiByteParser` inner class that parses raw MIDI bytes, handling running status, SysEx filtering, and System Real-Time message pass-through.
 - **JNI bridge**: Pushes parsed MIDI messages to a lock-free single-producer single-consumer (SPSC) queue with 256 slots and cache-line padding.
 - **`processBlock` integration**: Drains the queue into `MidiBuffer` before `processMidiMessages()` is called.
+- **Missing permission**: without "Nearby devices" the Java side returns one entry with the address `PERMISSION_ERROR`, and the page explains how to grant it.
 - **WebView UI**: Adds a "BLUETOOTH CLASSIC MIDI" section in the Settings modal (Android only). Users can tap REFRESH to scan paired devices and tap a device to connect.
 - **Connection persistence**: Last connected device is persisted via `PropertiesFile` (`btClassicLastDevice` key).
 
@@ -280,23 +281,23 @@ This feature was built for BT Classic SPP devices. Most modern MIDI controllers 
 
 ---
 
-## BLE MIDI Bonded Device Patch
+## BLE MIDI Devices Missing From the Scan
 
 ### Problem
 
 Some BLE MIDI devices (e.g., Mvave Chocolate Plus / FootCtrlPlus) connect as BLE HID and stop advertising. JUCE's BLE scan (`BluetoothLeScanner.startScan()`) never finds them because they're not advertising the BLE MIDI UUID anymore.
 
-### Solution
+### Status: not solved in this repository
 
-Patched `JuceMidiSupport.java` `BluetoothMidiManager.startStopScan()` to also check `getBondedDevices()` for devices with the BLE MIDI UUID (`03b80e5a-ede8-4b33-a751-6ce34ec4c700`). These bonded devices are added to the scan results even if not currently advertising.
+An earlier version was fixed by hand in a local copy of JUCE, and that change was never committed. A fresh checkout and the CI builds use the original JUCE file, so they do not have it.
 
-### File
+### What the lost patch did
 
-`build/_deps/juce-src/modules/juce_audio_devices/native/java/app/com/rmsl/juce/JuceMidiSupport.java` (patched in-place, compiled via Gradle source dirs).
+It changed `JuceMidiSupport.java` `BluetoothMidiManager.startStopScan()` to also check `getBondedDevices()` for devices with the BLE MIDI UUID (`03b80e5a-ede8-4b33-a751-6ce34ec4c700`). These bonded devices are added to the scan results even if not currently advertising.
 
-### Important
+### To bring it back
 
-This patch is applied to the JUCE source fetched by the desktop CMake build. It must be re-applied if JUCE is re-fetched.
+Keep a patched copy of `juce_audio_devices/native/java/app/com/rmsl/juce/JuceMidiSupport.java` in `Source/patches/` and have `android/CMakeLists.txt` put it in place, as it already does for juceaide. It needs one of these pedals to test.
 
 ---
 
@@ -339,7 +340,7 @@ Two separate persistence mechanisms:
 
 - Portrait-only — landscape mode is not supported
 - BLE MIDI is the primary MIDI transport. A Bluetooth Classic MIDI bridge (SPP/RFCOMM) is also available for devices that use the Serial Port Profile.
-- BLE MIDI bonded device patch: Some BLE MIDI devices that connect as HID may not appear in JUCE's BLE scan. A patch to `JuceMidiSupport.java` adds bonded BLE MIDI devices to the scan results.
+- Some BLE MIDI devices that connect as HID do not appear in JUCE's BLE scan (see above).
 - No VST3/AU plugin format — Android runs as standalone only
 - `vh` CSS units resolve to 0px in Android WebView — all modal sizing uses JS pixel calculations
 - WebView viewport width may exceed visible screen width — UI constrains to `screen.width`

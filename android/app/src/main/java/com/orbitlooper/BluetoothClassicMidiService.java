@@ -3,7 +3,6 @@ package com.orbitlooper;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothSocket;
-import android.os.ParcelUuid;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -61,6 +60,8 @@ public class BluetoothClassicMidiService {
     /**
      * Enumerate paired Bluetooth devices that may support SPP/MIDI.
      * Returns a JSON array: [{"name":"...","address":"AA:BB:CC:DD:EE:FF"}, ...]
+     * Without the Bluetooth permission it holds one entry with the address
+     * PERMISSION_ERROR, for which the page shows how to grant it.
      *
      * Lists ALL paired BT Classic devices rather than filtering by SPP UUID,
      * because many BT MIDI controllers (e.g., Mvave Chocolate Plus / FootCtrlPlus)
@@ -104,6 +105,7 @@ public class BluetoothClassicMidiService {
             }
         } catch (SecurityException e) {
             Log.w(TAG, "SecurityException enumerating paired devices", e);
+            return "[{\"name\":\"\",\"address\":\"PERMISSION_ERROR\"}]";
         }
 
         return result.toString();
@@ -130,16 +132,6 @@ public class BluetoothClassicMidiService {
         synchronized (connectionLock) {
             disconnectInternal();
         }
-    }
-
-    /** Returns "disconnected", "connecting", or "connected". */
-    public String getConnectionStatus() {
-        return connectionStatus;
-    }
-
-    /** Returns the MAC address of the currently connected device, or "". */
-    public String getConnectedDeviceAddress() {
-        return connectedAddress;
     }
 
     // =========================================================================
@@ -330,24 +322,6 @@ public class BluetoothClassicMidiService {
     // =========================================================================
     // Helpers
     // =========================================================================
-
-    /**
-     * Check whether a paired device advertises the SPP UUID.
-     */
-    private static boolean hasSppUuid(BluetoothDevice device) {
-        try {
-            ParcelUuid[] uuids = device.getUuids();
-            if (uuids == null) return false;
-            for (ParcelUuid pu : uuids) {
-                if (SPP_UUID.equals(pu.getUuid())) {
-                    return true;
-                }
-            }
-        } catch (SecurityException e) {
-            Log.w(TAG, "SecurityException reading device UUIDs", e);
-        }
-        return false;
-    }
 
     private static void closeSocketQuietly(BluetoothSocket s) {
         try {

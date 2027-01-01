@@ -3,9 +3,12 @@
 // ============================================================================
 
 // ========== MIDI CC STATE UPDATE (called from C++) ==========
-window.updateMidiState = function (ccRec, ccStop, ccClr, ccUndo, ccFoot, ccOvr, ccBar, ccClk, ccPre, ccArm, ccPClk, ccPlay, ccMon, ccLMC, ccClas, ccBeats, ccDyn, ccPanL, ccPanC, ccPanR, learning, learnTarget) {
-    var ccValues = [ccRec, ccStop, ccClr, ccUndo, ccFoot, ccOvr, ccBar, ccClk, ccPre, ccArm, ccPClk, ccPlay, ccMon, ccLMC, ccClas, ccBeats, ccDyn, ccPanL, ccPanC, ccPanR];
-    for (var i = 0; i < 20; i++) {
+window.updateMidiState = function (...args) {
+    // One CC per action, then the learn state
+    var ccValues = args.slice(0, NUM_ACTIONS);
+    var learning = args[NUM_ACTIONS];
+    var learnTarget = args[NUM_ACTIONS + 1];
+    for (var i = 0; i < NUM_ACTIONS; i++) {
         var ccDisp = midiCCDisplays[i];
         var learnBtn = midiLearnBtns[i];
         var clearBtn = midiClearBtns[i];
@@ -33,7 +36,7 @@ window.updateMidiState = function (ccRec, ccStop, ccClr, ccUndo, ccFoot, ccOvr, 
         } else {
             learnBtn.textContent = 'Learn';
             learnBtn.className = 'midi-learn-btn';
-            (function (idx) { learnBtn.onclick = function () { emitEvent(MIDI_LEARN_EVENTS[idx]); }; })(i);
+            (function (idx) { learnBtn.onclick = function () { emitEvent('midiLearn' + ACTION_NAMES[idx]); }; })(i);
         }
 
         if (cc >= 0 && !isLearning) clearBtn.className = 'midi-clear-btn';
@@ -59,14 +62,12 @@ window.updateMidiActivity = function (active) {
 // emit the learn event or midiLearnCancel depending on current state.
 // Do NOT add a static addEventListener for learn buttons — it would fire the
 // learn event even when the button shows "Cancel", causing start+cancel races.
-MIDI_CLEAR_EVENTS.forEach(function (eventName, idx) {
-    if (midiClearBtns[idx]) {
-        midiClearBtns[idx].addEventListener('click', function () { emitEvent(eventName); });
-    }
+ACTION_NAMES.forEach(function (name, idx) {
+    midiClearBtns[idx].addEventListener('click', function () { emitEvent('midiClear' + name); });
 });
 
 // ========== KEY LEARN BUTTONS ==========
-for (var ki = 0; ki < 20; ki++) {
+for (var ki = 0; ki < NUM_ACTIONS; ki++) {
     (function (idx) {
         keyLearnBtns[idx].addEventListener('click', function () {
             if (keyLearning && keyLearnTarget === idx) {
@@ -89,7 +90,7 @@ for (var ki = 0; ki < 20; ki++) {
 
 // ========== KEY BINDING UI ==========
 function updateKeyBindingUI() {
-    for (var i = 0; i < 20; i++) {
+    for (var i = 0; i < NUM_ACTIONS; i++) {
         var keyDisp = keyBindDisplays[i];
         var learnBtn = keyLearnBtns[i];
         var clearBtn = keyClearBtns[i];
@@ -131,8 +132,8 @@ function formatKeyName(code) {
 }
 
 // ========== KEY BINDING STATE UPDATE (called from C++) ==========
-window.updateKeyBindings = function (k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16, k17, k18, k19) {
-    keyBindingsMap = [k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16, k17, k18, k19];
+window.updateKeyBindings = function (...codes) {
+    keyBindingsMap = codes;
     updateKeyBindingUI();
 };
 
@@ -157,26 +158,38 @@ function getKeyCode(e) {
 }
 
 // ========== KEYBOARD ACTION DISPATCH TABLE ==========
-// Actions with dedicated behavior; anything not listed here falls back to
-// emitEvent(ACTION_EVENTS[i]). Index 4 (footswitch) is gesture-based and
-// handled separately in the keydown/keyup listeners.
+// By action index. 4 (footswitch) is gesture-based and handled separately in
+// the keydown/keyup listeners.
 var KEY_ACTION_HANDLERS = {
     0: function () { handleRecordAction(); },
     1: function () { if (isPreCounting) cancelPreCount(); else emitEvent('looperStop'); },
-    6: function () { modeToggle.click(); },
+    2: function () { emitEvent('looperClear'); },
+    3: function () { emitEvent('looperUndo'); },
+    5: function () { emitEvent('looperOverdub'); },
+    6: function () { cycleLoopMode(); },
     7: function () { clickToggle.click(); },
     8: function () { preCountToggle.click(); },
-    9: function () { window.toggleArmOverdub(); },
+    9: function () { toggleOverdubArm(); },
     10: function () { playClickBtn.click(); },
-    12: function () { window.toggleMonitor(); },
-    13: function () { window.toggleLoopModeCycle(); },
+    11: function () { emitEvent('looperPlay'); },
+    12: function () { emitEvent('looperMonitor'); },
+    13: function () { cycleLoopMode(); },
     14: function () { setLoopMode(0); },
     15: function () { setLoopMode(1); },
     16: function () { setLoopMode(2); },
-    17: function () { if (inputPanSliderState) inputPanSliderState.setNormalisedValue(0.0); },
-    18: function () { if (inputPanSliderState) inputPanSliderState.setNormalisedValue(0.5); },
-    19: function () { if (inputPanSliderState) inputPanSliderState.setNormalisedValue(1.0); }
+    17: function () { setSliderOnce(inputPanSliderState, 0.0); },
+    18: function () { setSliderOnce(inputPanSliderState, 0.5); },
+    19: function () { setSliderOnce(inputPanSliderState, 1.0); }
 };
+
+// Keys that edit the focused field belong to the field. Letters and Space mean
+// nothing in a number field, so bindings on those keep working there.
+function isTypingInField(e) {
+    var field = e.target;
+    if (!field || field.tagName !== 'INPUT') return false;
+    if (field.type !== 'number') return true;
+    return /^(Digit|Numpad|Arrow|Backspace|Delete|Enter|Tab|Home|End|Minus|Period|Comma)/.test(getKeyCode(e));
+}
 
 document.addEventListener('keydown', function (e) {
     if (keyLearning && keyLearnTarget >= 0) {
@@ -190,6 +203,8 @@ document.addEventListener('keydown', function (e) {
         return;
     }
 
+    if (isTypingInField(e)) return;
+
     for (var i = 0; i < NUM_ACTIONS; i++) {
         if (keyBindingsMap[i] && keyBindingsMap[i] === getKeyCode(e)) {
             e.preventDefault();
@@ -200,9 +215,7 @@ document.addEventListener('keydown', function (e) {
                     emitEvent('looperFootswitchDown');
                 }
             } else if (!e.repeat) {
-                var handler = KEY_ACTION_HANDLERS[i];
-                if (handler) handler();
-                else if (ACTION_EVENTS[i]) emitEvent(ACTION_EVENTS[i]);
+                KEY_ACTION_HANDLERS[i]();
             }
             return;
         }
@@ -212,9 +225,16 @@ document.addEventListener('keydown', function (e) {
 document.addEventListener('keyup', function (e) {
     if (keyBindingsMap[4] && keyBindingsMap[4] === getKeyCode(e)) {
         e.preventDefault();
-        if (footswitchKeyHeld) {
-            footswitchKeyHeld = false;
-            emitEvent('looperFootswitchUp');
-        }
+        releaseFootswitchKey();
     }
 });
+
+function releaseFootswitchKey() {
+    if (!footswitchKeyHeld) return;
+    footswitchKeyHeld = false;
+    emitEvent('looperFootswitchUp');
+}
+
+// The keyup never arrives once another window has the focus. Without this the
+// engine sees a long press, which undoes a layer or clears the loop.
+window.addEventListener('blur', releaseFootswitchKey);

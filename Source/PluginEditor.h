@@ -7,6 +7,8 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_extra/juce_gui_extra.h>
 
+#include <array>
+
 //==============================================================================
 /**
  * OrbitLooper Plugin Editor - WebView UI Integration
@@ -78,11 +80,17 @@ private:
   static constexpr int designHeight = 720;
   double currentZoom = 1.0;
   std::atomic<bool> webUiReady{false};
-  bool muteOnStartupPushed = false; // One-shot: push muteOnStartup state to JS
-  bool settingsSyncPushed = false;  // One-shot: push maxLoopSeconds + maxLayerCount to JS
-  bool btClassicLastDevicePushed = false; // One-shot: push stored BT Classic MAC to JS
   juce::String btClassicLastDeviceMac; // MAC loaded from PropertiesFile at startup
   juce::String btClassicLastPersistedMac; // Last MAC we wrote to PropertiesFile (avoid repeated writes)
+
+  void pushStoredSettings(); // Everything a freshly loaded page must show
+
+  // State sent on every tick. An unchanged message is not sent again: each one
+  // makes the page redraw, which kept an idle window busy all the time.
+  enum Push { looperPush, beatPush, activityPush, mutePush, btStatusPush, numPushes };
+  void pushIfChanged(Push slot, const juce::String &script);
+  std::array<juce::String, numPushes> lastPushed;
+  int ticksUntilFullPush = 0;
 
   // timerCallback sub-tasks (30 Hz, message thread)
   void pushLooperState();

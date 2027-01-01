@@ -11,12 +11,10 @@ var MAX_LENGTH_MAX = 1800; // 30 minutes (Bars-mode duration clamp)
 var GAIN_MIN = -60;
 var GAIN_MAX = 12;
 
-var MIDI_LEARN_EVENTS = ['midiLearnRecord', 'midiLearnStop', 'midiLearnClear', 'midiLearnUndo', 'midiLearnFootswitch', 'midiLearnOverdub', 'midiLearnBarMode', 'midiLearnClick', 'midiLearnPreCount', 'midiLearnArmOverdub', 'midiLearnPlayClick', 'midiLearnPlay', 'midiLearnMonitor', 'midiLearnLoopModeCycle', 'midiLearnClassicMode', 'midiLearnBeatsMode', 'midiLearnDynamicMode', 'midiLearnPanInputLeft', 'midiLearnPanInputCenter', 'midiLearnPanInputRight'];
-var MIDI_CLEAR_EVENTS = ['midiClearRecord', 'midiClearStop', 'midiClearClear', 'midiClearUndo', 'midiClearFootswitch', 'midiClearOverdub', 'midiClearBarMode', 'midiClearClick', 'midiClearPreCount', 'midiClearArmOverdub', 'midiClearPlayClick', 'midiClearPlay', 'midiClearMonitor', 'midiClearLoopModeCycle', 'midiClearClassicMode', 'midiClearBeatsMode', 'midiClearDynamicMode', 'midiClearPanInputLeft', 'midiClearPanInputCenter', 'midiClearPanInputRight'];
-// Default keyboard-dispatch events per action index. null = handled by a
-// dedicated function in keymapping.js (KEY_ACTION_HANDLERS) or unmapped.
-var ACTION_EVENTS = ['looperRecord', 'looperStop', 'looperClear', 'looperUndo', 'looperFootswitch', 'looperOverdub', null, null, null, null, null, 'looperPlay', 'looperMonitor', null, null, null, null, null, null, null];
-var NUM_ACTIONS = 20;
+// One name per action, in the order of the C++ MidiAction enum. The events are
+// "midiLearn<Name>" and "midiClear<Name>".
+var ACTION_NAMES = ['Record', 'Stop', 'Clear', 'Undo', 'Footswitch', 'Overdub', 'BarMode', 'Click', 'PreCount', 'ArmOverdub', 'PlayClick', 'Play', 'Monitor', 'LoopModeCycle', 'ClassicMode', 'BeatsMode', 'DynamicMode', 'PanInputLeft', 'PanInputCenter', 'PanInputRight'];
+var NUM_ACTIONS = ACTION_NAMES.length;
 
 // DOM Elements — Transport
 var knob = document.getElementById('knob');
@@ -61,7 +59,6 @@ function byIdRange(prefix, count) {
     for (var _i = 0; _i < count; _i++) arr.push(document.getElementById(prefix + _i));
     return arr;
 }
-var midiRows = document.getElementById('midiRows');
 var midiCCDisplays = byIdRange('midiCC', NUM_ACTIONS);
 var midiLearnBtns = byIdRange('midiLearn', NUM_ACTIONS);
 var midiClearBtns = byIdRange('midiClear', NUM_ACTIONS);
@@ -70,14 +67,11 @@ var keyLearnBtns = byIdRange('keyLearn', NUM_ACTIONS);
 var keyClearBtns = byIdRange('keyClear', NUM_ACTIONS);
 
 // DOM Elements — Metronome
-var metroContent = document.getElementById('metroContent');
-var modeToggle = document.getElementById('modeToggle');
 var clickToggle = document.getElementById('clickToggle');
 var bpmInput = document.getElementById('bpmInput');
 var tapTempoButton = document.getElementById('tapTempoButton');
 var barsInput = document.getElementById('barsInput');
 var beatsInput = document.getElementById('beatsInput');
-var metroInputs = document.getElementById('metroInputs');
 var metroDuration = document.getElementById('metroDuration');
 var accentRow = document.getElementById('accentRow');
 var regularRow = document.getElementById('regularRow');
@@ -89,7 +83,6 @@ var playClickBtn = document.getElementById('playClickBtn');
 // Shared mutable state
 var currentState = STATES.EMPTY;
 var loopLevel = 95;
-var midiPanelOpen = false;
 var keyLearning = false;
 var keyLearnTarget = -1;
 var keyBindingsMap = new Array(NUM_ACTIONS).fill(''); // One binding per action
@@ -114,7 +107,6 @@ var outputGainDB = 0;
 var footswitchKeyHeld = false;
 
 // Metronome state
-var metroPanelOpen = false;
 var isBarMode = false;
 var metronomeEnabled = false;
 var playClickActive = false;
@@ -124,7 +116,6 @@ var beatsPerBar = 4;
 var accentPattern = [true, false, false, false];
 var regularPattern = [false, true, true, true];
 var currentBeat = -1;
-var totalBeats = 0;
 var prevLooperState = STATES.EMPTY;
 var isPreCounting = false;
 var preCountJustCompleted = false;
@@ -136,10 +127,10 @@ var maxOutputPeakDb = -60.0;
 // Pre-count State
 var preCountEnabled = false;
 var preCountBars = 2;
-var preCountBeatsRemaining = 0;
 var preCountTotalBeats = 0;
-var preCountBeatsElapsed = 0;
-var lastTotalBeats = -1;
+var preCountRunning = false; // C++ has restarted its beat count for the count-in
+var earlyRecordingCleared = false; // looperClear sent, not yet confirmed by C++
+var lastTotalBeats = 0;
 var skipNextMetroAutoStart = false;
 
 // Overdub Arm state

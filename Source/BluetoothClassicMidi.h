@@ -93,13 +93,6 @@ public:
         return true;
     }
 
-    /** Returns the number of messages currently in the queue (approximate). */
-    uint32_t size() const
-    {
-        return count (head.load (std::memory_order_acquire),
-                      tail.load (std::memory_order_acquire));
-    }
-
 private:
     static constexpr uint32_t MASK = CAPACITY - 1;
 
@@ -148,12 +141,6 @@ namespace BluetoothClassicMidi
 
     /** Disconnect the currently connected device (if any). */
     void disconnectDevice();
-
-    /** Returns "disconnected", "connecting", or "connected". */
-    juce::String getConnectionStatus();
-
-    /** Returns the MAC address of the currently connected device, or empty. */
-    juce::String getConnectedDeviceAddress();
 
     /** Thread-safe accessors for the latest status pushed by the Java callback.
      *  Read by the 30 Hz editor timer to push status to the WebView UI.
